@@ -1465,6 +1465,57 @@ button {
 .pill-badge.blue { background: var(--blue-soft); color: var(--blue); }
 .pill-badge.red { background: var(--red-soft); color: var(--red); }
 
+.nav-badge-dot {
+  position: absolute;
+  top: 4px;
+  right: 22%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--red);
+  border: 2px solid #fff;
+}
+
+.chat-box {
+  background: var(--surface-alt);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-lg);
+  padding: 10px;
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.chat-msg {
+  background: #fff;
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-size: 13px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  align-self: flex-start;
+  max-width: 88%;
+}
+
+.chat-msg.mine {
+  background: var(--blue-soft);
+  align-self: flex-end;
+}
+
+.chat-msg-meta {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.top-bar .icon-btn.active {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
 .mono {
   font-variant-numeric: tabular-nums;
 }

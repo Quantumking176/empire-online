@@ -11,7 +11,7 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js?v=3';
+} from './data.js?v=4';
 import {
   fmtMoney,
   fmtCompact,
@@ -31,7 +31,7 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js?v=3';
+} from './engine.js?v=4';
 import {
   getFirebaseUrl,
   setFirebaseUrl,
@@ -47,11 +47,12 @@ import {
   deleteInboxMessageOnline,
   pushTrophyOnline,
   pushFeedOnline,
+  pushChatOnline,
   fetchRoomOnline,
   createOnlineRoom,
   setRoomWinnerOnline,
   buildLeaderboard
-} from './multiplayer.js?v=3';
+} from './multiplayer.js?v=4';
 
 // ======================== STATE ========================
 let state = loadLocalState();
@@ -89,8 +90,9 @@ const urlParams = new URLSearchParams(window.location.search);
 const inviteRoom = urlParams.get('room');
 
 let ui = {
-  tab: 'earnings', // earnings | business | investing | items | profile
+  tab: 'earnings', // earnings | business | investing | multiplayer | items | profile
   investSub: 'shares', // shares | realestate | crypto
+  mpSub: 'leaderboard', // leaderboard | deals | room
   subView: null, // null | startBiz | mergers | stockMarket | stockDetail | reMarket | myProps | cryptoExchange | cryptoDetail | carShop | aircraftShop | yachtShop | garage | hangar | harbor | islands | collectionDetail | insignia
   selectedId: null,
   stockFilter: 'highest_div',
@@ -307,18 +309,12 @@ modalOverlay.addEventListener('click', e => {
 function updateTopBar() {
   const pill = $('#room-pill-label');
   const dot = $('#mp-status-dot');
-  const badge = $('#deals-badge');
-  topBarEl.classList.toggle('earnings-mode', ui.tab === 'earnings' && !ui.subView);
-  if (state.room.online) {
-    pill.textContent = `${state.room.code} • Online`;
-    dot.classList.add('online');
-  } else {
-    pill.textContent = 'Offline • Tap to Join';
-    dot.classList.remove('online');
-  }
+  const mpBadge = $('#mp-nav-badge');
   const liveAuctions = (state.auctions || []).filter(a => a.endsAt > Date.now()).length;
   const offers = getPendingOffers().length;
-  badge.classList.toggle('hidden', liveAuctions === 0 && offers === 0);
+  if (mpBadge) mpBadge.classList.toggle('hidden', liveAuctions === 0 && offers === 0);
+  const itemsBtn = $('#btn-items-top');
+  if (itemsBtn) itemsBtn.classList.toggle('active', ui.tab === 'items');
 
   const eb = $('#event-banner');
   if (state.room.winnerName) {
@@ -428,6 +424,7 @@ function render() {
   if (ui.tab === 'earnings') renderEarnings();
   else if (ui.tab === 'business') renderBusiness();
   else if (ui.tab === 'investing') renderInvesting();
+  else if (ui.tab === 'multiplayer') renderMultiplayer();
   else if (ui.tab === 'items') renderItems();
   else if (ui.tab === 'profile') renderProfile();
 }
@@ -866,6 +863,265 @@ function renderItems() {
   $('#btn-islands').onclick = () => { ui.subView = 'islands'; render(); };
   mainEl.querySelectorAll('[data-open-col]').forEach(el => {
     el.onclick = () => { ui.subView = 'collectionDetail'; ui.selectedId = el.dataset.openCol; render(); };
+  });
+}
+
+// ======================== 4B. MULTIPLAYER TAB ========================
+function renderMultiplayer() {
+  const lb = buildLeaderboard(state);
+  const goal = state.room.goalAmount || 0;
+  const trophies = Object.values(state.room.trophies || {});
+  const auctions = (state.auctions || []).filter(a => a.endsAt > Date.now());
+  const offers = getPendingOffers();
+  const chat = (state.chat || []).slice(-30);
+  const inviteLink = state.room.online ? `${location.origin}${location.pathname}?room=${state.room.code}` : '';
+
+  const subTabs = `
+    <div class="segmented-tabs">
+      <button class="seg-tab ${ui.mpSub === 'leaderboard' ? 'active' : ''}" data-mpsub="leaderboard" type="button">Leaderboard</button>
+      <button class="seg-tab ${ui.mpSub === 'deals' ? 'active' : ''}" data-mpsub="deals" type="button">Deals${offers.length ? ` (${offers.length})` : ''}</button>
+      <button class="seg-tab ${ui.mpSub === 'room' ? 'active' : ''}" data-mpsub="room" type="button">Room & Chat</button>
+    </div>
+  `;
+
+  if (ui.mpSub === 'leaderboard') {
+    mainEl.innerHTML = `
+      <div class="page-pad">
+        <h1 class="page-title">Friends</h1>
+        ${subTabs}
+
+        ${goal > 0 ? `
+          <div class="info-box" style="background:var(--blue-soft)">
+            <div style="display:flex;justify-content:space-between;font-weight:800;font-size:12px;margin-bottom:5px">
+              <span>🏁 Race to ${fmtCompact(goal)}</span>
+              <span class="mono">${state.room.winnerName ? `Winner: ${state.room.winnerName}` : `${Math.min(100, ((lb[0]?.fortune || 0) / goal) * 100).toFixed(1)}%`}</span>
+            </div>
+            <div class="progress-track light"><div class="progress-fill blue" style="width:${Math.min(100, ((lb[0]?.fortune || 0) / goal) * 100)}%"></div></div>
+          </div>
+        ` : ''}
+
+        ${!state.room.online ? `
+          <div class="info-box" style="text-align:center">
+            <div style="font-weight:800;margin-bottom:6px">Not in an online room yet</div>
+            <button class="btn btn-primary btn-sm" id="btn-go-room-tab" type="button">Create / Join Room</button>
+          </div>
+        ` : ''}
+
+        <div class="section-header" style="margin-top:6px">
+          <h3>🏆 Forbs List</h3>
+          <span class="section-count">${lb.length} player${lb.length === 1 ? '' : 's'}</span>
+        </div>
+
+        ${lb.map((pl, idx) => `
+          <div class="player-row">
+            <div class="player-rank ${idx === 0 ? 'top1' : idx === 1 ? 'top2' : idx === 2 ? 'top3' : ''}">${idx + 1}</div>
+            <div style="flex:1;min-width:0">
+              <div style="font-size:15px;font-weight:800">
+                ${pl.name}
+                ${pl.isYou ? '<span class="tag-you">YOU</span>' : ''}
+              </div>
+              <div style="font-size:12px;color:var(--text-muted)">+${fmtCompact(pl.incomeHr)}/hr • ${pl.bizCount || 0} biz${pl.bankOpen ? ' • 🏦 Bank' : ''}</div>
+            </div>
+            <div style="text-align:right">
+              <div class="mono" style="font-size:15px;font-weight:800">${fmtCompact(pl.fortune)}</div>
+              ${!pl.isYou ? `<button class="btn btn-secondary btn-sm" style="margin-top:4px;padding:4px 8px;font-size:11px" data-mp-interact="${pl.id}" type="button">Interact</button>` : ''}
+            </div>
+          </div>
+        `).join('')}
+
+        ${trophies.length > 0 ? `
+          <div class="divider"></div>
+          <div style="font-weight:800;font-size:15px;margin-bottom:8px">🥇 Room Firsts (Trophies)</div>
+          <div class="info-box">
+            ${trophies.map(tr => `<div class="info-row" style="font-size:13px"><span>${tr.label}</span><strong>${tr.playerName}</strong></div>`).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+    const goRoom = $('#btn-go-room-tab');
+    if (goRoom) goRoom.onclick = () => { ui.mpSub = 'room'; render(); };
+    mainEl.querySelectorAll('[data-mp-interact]').forEach(b => {
+      b.onclick = () => {
+        const target = lb.find(x => x.id === b.dataset.mpInteract);
+        if (target) openPlayerInteractModal(target);
+      };
+    });
+  } else if (ui.mpSub === 'deals') {
+    mainEl.innerHTML = `
+      <div class="page-pad">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <h1 class="page-title">Deals</h1>
+          <button class="btn btn-primary btn-sm" id="mp-list-auc" type="button">+ List Item</button>
+        </div>
+        ${subTabs}
+
+        ${offers.length > 0 ? `
+          <div style="font-weight:800;font-size:15px;margin-bottom:8px">📩 Incoming Offers</div>
+          ${offers.map(o => `
+            <div class="info-box" style="background:var(--blue-soft)">
+              <div style="font-size:13px;margin-bottom:8px"><strong>${o.fromName}</strong> offered <strong class="mono">${fmtCompact(o.amount)}</strong> for <strong>${o.itemName}</strong></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                <button class="btn btn-success btn-sm" data-mp-acc="${o.id}" type="button">Accept</button>
+                <button class="btn btn-danger btn-sm" data-mp-dec="${o.id}" type="button">Decline</button>
+              </div>
+            </div>
+          `).join('')}
+        ` : ''}
+
+        <div style="font-weight:800;font-size:15px;margin:6px 0 8px">🔨 Live Auctions</div>
+        ${auctions.map(a => {
+          const mins = Math.max(1, Math.ceil((a.endsAt - Date.now()) / 60000));
+          const nextBid = Math.round(a.currentBid * 1.1);
+          const isMine = a.sellerId === state.player.id;
+          return `
+            <div class="info-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <strong>${a.itemName}</strong>
+                <span class="pill-badge blue">${mins}m left</span>
+              </div>
+              <div class="info-row"><span>Seller</span><span>${a.sellerName}</span></div>
+              <div class="info-row"><span>Top Bid</span><strong class="mono">${fmtCompact(a.currentBid)}</strong></div>
+              <div class="info-row"><span>Leader</span><span>${a.highestBidderName}</span></div>
+              <button class="btn btn-primary btn-sm btn-full" style="margin-top:8px" data-mp-bid="${a.id}" ${(isMine || state.player.cash < nextBid) ? 'disabled' : ''} type="button">
+                ${isMine ? 'Your Listing' : `Bid ${fmtCompact(nextBid)}`}
+              </button>
+            </div>
+          `;
+        }).join('') || '<div class="empty-state">No live auctions yet. Tap <strong>+ List Item</strong> to start one!</div>'}
+      </div>
+    `;
+    $('#mp-list-auc').onclick = openListAuctionModal;
+    mainEl.querySelectorAll('[data-mp-bid]').forEach(b => {
+      b.onclick = () => {
+        const a = state.auctions.find(x => x.id === b.dataset.mpBid);
+        if (!a) return;
+        const nextBid = Math.round(a.currentBid * 1.1);
+        if (state.player.cash < nextBid) return toast('Insufficient cash', 'error');
+        a.currentBid = nextBid;
+        a.highestBidderId = state.player.id;
+        a.highestBidderName = state.player.name;
+        addFeed(`🔨 ${state.player.name} bid ${fmtCompact(nextBid)} on ${a.itemName}`, true);
+        saveLocalState(state);
+        if (state.room.online) pushAuctionsToOnline(state).catch(() => {});
+        toast(`You are winning ${a.itemName}!`, 'success');
+        render();
+      };
+    });
+    mainEl.querySelectorAll('[data-mp-acc]').forEach(b => {
+      b.onclick = async () => {
+        const o = offers.find(x => x.id === b.dataset.mpAcc);
+        if (!o) return;
+        state.player.cash += Number(o.amount || 0);
+        if (o.itemType === 're') state.player.realEstate = state.player.realEstate.filter(x => x !== o.itemId);
+        if (o.itemType === 'island') state.player.islands = state.player.islands.filter(x => x !== o.itemId);
+        state.market.owners[o.itemId] = { playerId: o.fromId, playerName: o.fromName, price: o.amount };
+        state.inbox = (state.inbox || []).filter(x => x.id !== o.id);
+        if (state.room.online) {
+          await sendInboxMessageOnline(state.room.code, o.fromId, {
+            id: uid('msg'), type: 'offer_accepted', amount: o.amount, itemType: o.itemType, itemId: o.itemId, itemName: o.itemName, fromName: state.player.name
+          }).catch(() => {});
+          await deleteInboxMessageOnline(state.room.code, state.player.id, o.id).catch(() => {});
+          await pushMarketToOnline(state).catch(() => {});
+        }
+        saveLocalState(state);
+        toast(`Accepted offer! +${fmtCompact(o.amount)}`, 'success');
+        render();
+      };
+    });
+    mainEl.querySelectorAll('[data-mp-dec]').forEach(b => {
+      b.onclick = async () => {
+        const o = offers.find(x => x.id === b.dataset.mpDec);
+        if (!o) return;
+        state.inbox = (state.inbox || []).filter(x => x.id !== o.id);
+        if (state.room.online) {
+          await sendInboxMessageOnline(state.room.code, o.fromId, {
+            id: uid('msg'), type: 'offer_declined', amount: o.amount, itemName: o.itemName, fromName: state.player.name
+          }).catch(() => {});
+          await deleteInboxMessageOnline(state.room.code, state.player.id, o.id).catch(() => {});
+        }
+        saveLocalState(state);
+        toast('Offer declined');
+        render();
+      };
+    });
+  } else {
+    mainEl.innerHTML = `
+      <div class="page-pad">
+        <h1 class="page-title">Room & Chat</h1>
+        ${subTabs}
+
+        ${inviteLink ? `
+          <div class="info-box" style="background:var(--green-soft)">
+            <div style="font-weight:800;font-size:14px">Active Room: ${state.room.code}</div>
+            <div style="font-size:11px;word-break:break-all;margin:4px 0 8px">${inviteLink}</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <button class="btn btn-primary btn-sm" id="mp-copy-link" type="button">Copy Invite Link</button>
+              <button class="btn btn-soft btn-sm" id="mp-copy-code" type="button">Copy Code</button>
+            </div>
+          </div>
+        ` : `
+          <div class="info-box">
+            <div style="font-weight:800;margin-bottom:6px">Create or Join an Online Room</div>
+            <div class="btn-row" style="margin-bottom:0">
+              <button class="btn btn-success btn-sm" id="mp-open-setup-create" type="button">Room Controls</button>
+              <button class="btn btn-primary btn-sm" id="mp-open-setup-join" type="button">Join Code</button>
+            </div>
+          </div>
+        `}
+
+        <div style="font-weight:800;font-size:15px;margin:10px 0 6px">💬 Live Room Chat</div>
+        <div class="chat-box" id="chat-box">
+          ${chat.length === 0
+            ? `<div style="font-size:12px;color:var(--text-muted);text-align:center;padding:18px 0">No messages yet. Say hi to your friends!</div>`
+            : chat.map(m => `
+                <div class="chat-msg ${m.playerId === state.player.id ? 'mine' : ''}">
+                  <div class="chat-msg-meta">${m.playerName}</div>
+                  <div>${m.text}</div>
+                </div>
+              `).join('')
+          }
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:14px">
+          <input class="text-input" id="inp-chat-msg" placeholder="Message room..." maxlength="160" />
+          <button class="btn btn-primary btn-sm" id="btn-send-chat" type="button">Send</button>
+        </div>
+
+        <button class="btn btn-secondary btn-full btn-sm" id="mp-btn-settings" type="button">Room Settings / Change Name</button>
+
+        <div class="divider"></div>
+        <div style="font-weight:800;font-size:15px;margin-bottom:6px">📰 Activity Feed</div>
+        ${(state.feed || []).slice(0, 8).map(f => `<div style="font-size:12px;color:var(--text-muted);padding:4px 0;border-bottom:1px solid #f1f5f9">${f}</div>`).join('')}
+      </div>
+    `;
+    const cb = $('#chat-box');
+    if (cb) cb.scrollTop = cb.scrollHeight;
+    const cl = $('#mp-copy-link');
+    if (cl) cl.onclick = () => copyText(inviteLink, 'Invite link copied!');
+    const cc = $('#mp-copy-code');
+    if (cc) cc.onclick = () => copyText(state.room.code, `Copied ${state.room.code}!`);
+    const sc = $('#mp-open-setup-create');
+    if (sc) sc.onclick = openRoomModal;
+    const sj = $('#mp-open-setup-join');
+    if (sj) sj.onclick = openRoomModal;
+    $('#mp-btn-settings').onclick = openRoomModal;
+
+    const sendChat = async () => {
+      const inp = $('#inp-chat-msg');
+      const txt = inp.value.trim().replace(/[<>]/g, '');
+      if (!txt) return;
+      const msg = { id: uid('ch'), playerId: state.player.id, playerName: state.player.name, text: txt, at: Date.now() };
+      state.chat = [...(state.chat || []), msg].slice(-40);
+      inp.value = '';
+      if (state.room.online) await pushChatOnline(state.room.code, msg).catch(() => {});
+      saveLocalState(state);
+      render();
+    };
+    $('#btn-send-chat').onclick = sendChat;
+    $('#inp-chat-msg').addEventListener('keydown', e => { if (e.key === 'Enter') sendChat(); });
+  }
+
+  mainEl.querySelectorAll('[data-mpsub]').forEach(btn => {
+    btn.onclick = () => { ui.mpSub = btn.dataset.mpsub; render(); };
   });
 }
 
@@ -2256,6 +2512,10 @@ setInterval(async () => {
       const items = Object.values(remote.feed).sort((a, b) => (b.at || 0) - (a.at || 0)).map(x => x.text);
       if (items.length) state.feed = items.slice(0, 20);
     }
+    if (remote?.chat) {
+      const msgs = Object.values(remote.chat).sort((a, b) => (a.at || 0) - (b.at || 0)).slice(-40);
+      if (msgs.length) state.chat = msgs;
+    }
     if (remote?.market && remote.market.updatedAt > (state.market.updatedAt || 0)) {
       state.market = { ...state.market, ...remote.market };
     }
@@ -2286,9 +2546,9 @@ if (state.room.online && state.room.code && state.room.code !== 'LOCAL' && getFi
 document.querySelectorAll('.nav-item').forEach(btn => {
   btn.addEventListener('click', () => setTab(btn.dataset.tab));
 });
-$('#btn-room-modal').onclick = openRoomModal;
-$('#btn-forbs-quick').onclick = openForbsModal;
-$('#btn-market-hub').onclick = openDealsHubModal;
+$('#btn-room-modal').onclick = () => { ui.mpSub = 'room'; setTab('multiplayer'); };
+const itemsTopBtn = $('#btn-items-top');
+if (itemsTopBtn) itemsTopBtn.onclick = () => setTab('items');
 
 render();
 if (inviteRoom) {

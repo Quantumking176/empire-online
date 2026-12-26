@@ -1,5 +1,5 @@
-import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js?v=3';
-import { uid, getTotals, fmtCompact } from './engine.js?v=3';
+import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js?v=4';
+import { uid, getTotals, fmtCompact } from './engine.js?v=4';
 
 const MP_CONFIG_KEY = 'empire_online_fb_url';
 export const DEFAULT_FIREBASE_URL = 'https://business-empire001-default-rtdb.asia-southeast1.firebasedatabase.app';
@@ -194,6 +194,12 @@ export async function pushTrophyOnline(roomCode, trophyKey, data) {
   if (existing && existing.playerId) return existing;
   await fbRequest(`rooms/${roomCode}/trophies/${trophyKey}`, 'PUT', data);
   return data;
+}
+
+export async function pushChatOnline(roomCode, msg) {
+  if (!getFirebaseUrl() || !roomCode || !msg) return false;
+  await fbRequest(`rooms/${roomCode}/chat/${msg.id}`, 'PUT', msg);
+  return true;
 }
 
 export async function pushFeedOnline(roomCode, text) {
