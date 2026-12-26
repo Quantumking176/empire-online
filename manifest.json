@@ -1,6 +1,6 @@
 {
-  "name": "Empire Online — Multiplayer Business Tycoon",
-  "short_name": "Empire Online",
+  "name": "Business Empire",
+  "short_name": "Business Empire",
   "description": "Multiplayer business empire simulator with live shared stocks, exclusive real estate, player banks, auctions, and friend leaderboards.",
   "start_url": "./index.html",
   "display": "standalone",
