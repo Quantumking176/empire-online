@@ -11,7 +11,7 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js?v=5';
+} from './data.js?v=6';
 import {
   fmtMoney,
   fmtCompact,
@@ -31,7 +31,7 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js?v=5';
+} from './engine.js?v=6';
 import {
   getFirebaseUrl,
   setFirebaseUrl,
@@ -52,7 +52,18 @@ import {
   createOnlineRoom,
   setRoomWinnerOnline,
   buildLeaderboard
-} from './multiplayer.js?v=5';
+} from './multiplayer.js?v=6';
+import {
+  getFirebaseApiKey,
+  setFirebaseApiKey,
+  getAuthSession,
+  signUpWithEmail,
+  signInWithEmail,
+  signInWithGoogle,
+  signOutAccount,
+  saveCloudProgress,
+  loadCloudProgress
+} from './auth.js?v=6';
 
 // ======================== STATE ========================
 let state = loadLocalState();
@@ -1125,6 +1136,156 @@ function renderMultiplayer() {
   });
 }
 
+function openAccountModal() {
+  const session = getAuthSession();
+  const apiKey = getFirebaseApiKey();
+  openModal(`
+    <h3 class="modal-title">☁️ Account & Cloud Save</h3>
+    <p class="modal-sub">Keep your Business Empire progress synced across phones and reinstalls.</p>
+
+    ${session ? `
+      <div class="info-box" style="background:var(--green-soft)">
+        <div style="font-weight:800;font-size:15px">${session.displayName}</div>
+        <div style="font-size:12px;color:var(--text-muted)">${session.email} • ${session.provider === 'google' ? 'Google' : 'Email'}</div>
+      </div>
+      <div class="btn-row" style="margin-bottom:10px">
+        <button class="btn btn-primary btn-sm" id="btn-cloud-save-now" type="button">Save to Cloud</button>
+        <button class="btn btn-secondary btn-sm" id="btn-cloud-load-now" type="button">Load Cloud Save</button>
+      </div>
+      <button class="btn btn-danger btn-full btn-sm" id="btn-cloud-signout" type="button">Sign Out</button>
+    ` : `
+      ${!apiKey ? `
+        <div class="info-box" style="background:#fef3c7">
+          <div style="font-weight:800;font-size:12px;margin-bottom:4px">One-time Setup: Firebase Web API Key</div>
+          <div style="font-size:11px;color:#78350f;margin-bottom:6px">Find it in Firebase Console → Project Settings → General → Web API Key.</div>
+          <div style="display:flex;gap:8px">
+            <input class="text-input" id="inp-fb-apikey" placeholder="AIzaSy..." style="font-size:12px;padding:8px" />
+            <button class="btn btn-primary btn-sm" id="btn-save-apikey" type="button">Save</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <button class="btn btn-primary btn-full" id="btn-google-signin" ${apiKey ? '' : 'disabled'} type="button" style="margin-bottom:10px">
+        G &nbsp;Sign in with Google
+      </button>
+
+      <div class="divider"></div>
+      <div style="font-weight:800;font-size:13px;margin-bottom:6px">Or Email & Password (Best for APK)</div>
+      <input class="text-input" id="inp-auth-email" type="email" placeholder="you@example.com" style="margin-bottom:8px" />
+      <input class="text-input" id="inp-auth-pass" type="password" placeholder="Password (min 6 chars)" style="margin-bottom:10px" />
+      <div class="btn-row" style="margin-bottom:0">
+        <button class="btn btn-success btn-sm" id="btn-email-signin" ${apiKey ? '' : 'disabled'} type="button">Sign In</button>
+        <button class="btn btn-secondary btn-sm" id="btn-email-signup" ${apiKey ? '' : 'disabled'} type="button">Create Account</button>
+      </div>
+    `}
+
+    <button class="btn btn-soft btn-full" id="btn-close-acct" style="margin-top:12px" type="button">Close</button>
+  `);
+
+  $('#btn-close-acct').onclick = closeModal;
+  const saveKeyBtn = $('#btn-save-apikey');
+  if (saveKeyBtn) {
+    saveKeyBtn.onclick = () => {
+      const k = $('#inp-fb-apikey').value.trim();
+      if (!k) return;
+      setFirebaseApiKey(k);
+      toast('API Key saved!', 'success');
+      openAccountModal();
+    };
+  }
+  const gBtn = $('#btn-google-signin');
+  if (gBtn) {
+    gBtn.onclick = async () => {
+      try {
+        const s = await signInWithGoogle();
+        state.player.name = s.displayName || state.player.name;
+        const cloud = await loadCloudProgress(s).catch(() => null);
+        if (cloud?.player) {
+          state.player = { ...state.player, ...cloud.player };
+          toast('Loaded your cloud save!', 'success');
+        } else {
+          await saveCloudProgress(s, state.player);
+          toast(`Signed in as ${s.displayName}!`, 'success');
+        }
+        saveLocalState(state);
+        render();
+        openAccountModal();
+      } catch (e) {
+        toast(`Google sign-in: ${e.message} (use Email in APK)`, 'error');
+      }
+    };
+  }
+  const inBtn = $('#btn-email-signin');
+  if (inBtn) {
+    inBtn.onclick = async () => {
+      try {
+        const s = await signInWithEmail($('#inp-auth-email').value.trim(), $('#inp-auth-pass').value);
+        const cloud = await loadCloudProgress(s).catch(() => null);
+        if (cloud?.player) {
+          state.player = { ...state.player, ...cloud.player };
+          toast('Cloud save loaded!', 'success');
+        } else {
+          await saveCloudProgress(s, state.player);
+          toast('Signed in & synced!', 'success');
+        }
+        saveLocalState(state);
+        render();
+        openAccountModal();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
+  }
+  const upBtn = $('#btn-email-signup');
+  if (upBtn) {
+    upBtn.onclick = async () => {
+      try {
+        const s = await signUpWithEmail($('#inp-auth-email').value.trim(), $('#inp-auth-pass').value);
+        await saveCloudProgress(s, state.player);
+        toast('Account created & saved to cloud!', 'success');
+        openAccountModal();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
+  }
+  const sNow = $('#btn-cloud-save-now');
+  if (sNow) {
+    sNow.onclick = async () => {
+      try {
+        await saveCloudProgress(session, state.player);
+        toast('Progress saved to cloud!', 'success');
+      } catch (e) { toast(e.message, 'error'); }
+    };
+  }
+  const lNow = $('#btn-cloud-load-now');
+  if (lNow) {
+    lNow.onclick = async () => {
+      try {
+        const cloud = await loadCloudProgress(session);
+        if (cloud?.player) {
+          state.player = { ...state.player, ...cloud.player };
+          saveLocalState(state);
+          toast('Cloud save restored!', 'success');
+          closeModal();
+          render();
+        } else {
+          toast('No cloud save found yet.');
+        }
+      } catch (e) { toast(e.message, 'error'); }
+    };
+  }
+  const outBtn = $('#btn-cloud-signout');
+  if (outBtn) {
+    outBtn.onclick = () => {
+      signOutAccount();
+      toast('Signed out.');
+      render();
+      openAccountModal();
+    };
+  }
+}
+
 // ======================== 5. PROFILE TAB ========================
 function renderProfile() {
   const p = state.player;
@@ -1167,6 +1328,14 @@ function renderProfile() {
         `).join('')}
       </div>
 
+      <button class="forbs-card" id="btn-open-account" type="button" style="background:linear-gradient(120deg,#ecfdf5,#d1fae5);margin-bottom:10px">
+        <div>
+          <h3 style="font-size:17px">${getAuthSession() ? `☁️ ${getAuthSession().displayName}` : '☁️ Cloud Save & Login'}</h3>
+          <p>${getAuthSession() ? 'Synced to cloud automatically' : 'Sign in with Google or Email'}</p>
+        </div>
+        <span class="pill-badge ${getAuthSession() ? 'green' : 'blue'}">${getAuthSession() ? 'Synced' : 'Sign In'}</span>
+      </button>
+
       <button class="forbs-card" id="btn-open-forbs" type="button">
         <div>
           <h3>Forbs list</h3>
@@ -1200,6 +1369,7 @@ function renderProfile() {
   `;
 
   $('#btn-edit-profile').onclick = openRoomModal;
+  $('#btn-open-account').onclick = openAccountModal;
   $('#btn-open-forbs').onclick = openForbsModal;
   $('#btn-reset-save').onclick = () => {
     openModal(`
@@ -2541,6 +2711,13 @@ if (state.room.online && state.room.code && state.room.code !== 'LOCAL' && getFi
     }
   }).catch(() => {});
 }
+
+// Auto-save to Firebase Cloud every 15 seconds if signed in
+setInterval(() => {
+  const s = getAuthSession();
+  if (!s) return;
+  saveCloudProgress(s, state.player).catch(() => {});
+}, 15000);
 
 // ======================== BOOT ========================
 document.querySelectorAll('.nav-item').forEach(btn => {
