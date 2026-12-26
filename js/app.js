@@ -11,7 +11,7 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js';
+} from './data.js?v=2';
 import {
   fmtMoney,
   fmtCompact,
@@ -31,7 +31,7 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js';
+} from './engine.js?v=2';
 import {
   getFirebaseUrl,
   setFirebaseUrl,
@@ -45,7 +45,7 @@ import {
   fetchRoomOnline,
   createOnlineRoom,
   buildLeaderboard
-} from './multiplayer.js';
+} from './multiplayer.js?v=2';
 
 // ======================== STATE ========================
 let state = loadLocalState();
