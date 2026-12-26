@@ -3,6 +3,7 @@
   "appName": "Empire Online",
   "webDir": "www",
   "server": {
+    "url": "https://quantumking176.github.io/empire-online/",
     "androidScheme": "https"
   },
   "android": {
