@@ -2,12 +2,14 @@ import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js';
 import { uid, getTotals, fmtCompact } from './engine.js';
 
 const MP_CONFIG_KEY = 'empire_online_fb_url';
+export const DEFAULT_FIREBASE_URL = 'https://business-empire001-default-rtdb.asia-southeast1.firebasedatabase.app';
 
 export function getFirebaseUrl() {
   try {
-    return (localStorage.getItem(MP_CONFIG_KEY) || '').trim().replace(/\/+$/, '');
+    const saved = (localStorage.getItem(MP_CONFIG_KEY) || '').trim().replace(/\/+$/, '');
+    return saved || DEFAULT_FIREBASE_URL;
   } catch {
-    return '';
+    return DEFAULT_FIREBASE_URL;
   }
 }
 
@@ -30,71 +32,12 @@ export function generateRoomCode() {
 }
 
 export function createInitialBots() {
-  return [
-    {
-      id: 'bot_elena',
-      name: 'Elena V.',
-      isBot: true,
-      cash: 42000,
-      fortune: 145000,
-      incomeHr: 6800,
-      bizCount: 2,
-      bankOpen: true,
-      depositRate: 6.4,
-      loanRate: 9.4,
-      stocksOwned: { adnd: 500, toyoda: 800 },
-      realEstate: [],
-      islands: []
-    },
-    {
-      id: 'bot_marcus',
-      name: 'Marcus K.',
-      isBot: true,
-      cash: 115000,
-      fortune: 380000,
-      incomeHr: 19200,
-      bizCount: 3,
-      bankOpen: false,
-      depositRate: 0,
-      loanRate: 0,
-      stocksOwned: { apextech: 400, renolt: 1200 },
-      realEstate: [],
-      islands: []
-    },
-    {
-      id: 'bot_ravi',
-      name: 'Ravi S.',
-      isBot: true,
-      cash: 28000,
-      fortune: 92000,
-      incomeHr: 4200,
-      bizCount: 1,
-      bankOpen: true,
-      depositRate: 6.75,
-      loanRate: 9.9,
-      stocksOwned: { fort: 1500, heliosoil: 200 },
-      realEstate: [],
-      islands: []
-    }
-  ];
+  return [];
 }
 
 export function createInitialAuctions(market) {
-  const sampleItem = ALL_COLLECTION_ITEMS.find(i => i.id === 'col_n1');
   const sampleIsl = ISLANDS[0];
   return [
-    {
-      id: uid('auc'),
-      itemType: 'collectible',
-      itemId: sampleItem.id,
-      itemName: `${sampleItem.emoji} ${sampleItem.name}`,
-      sellerId: 'bot_elena',
-      sellerName: 'Elena V.',
-      currentBid: Math.round(sampleItem.price * 0.8),
-      highestBidderId: 'bot_marcus',
-      highestBidderName: 'Marcus K.',
-      endsAt: Date.now() + 1000 * 60 * 12
-    },
     {
       id: uid('auc'),
       itemType: 'island',
@@ -256,18 +199,11 @@ export function buildLeaderboard(state) {
     }
   ];
 
-  // Remote online players
+  // Remote online players only (no bots)
   if (state.room?.remotePlayers) {
     for (const p of Object.values(state.room.remotePlayers)) {
-      if (!p || p.id === state.player.id) continue;
+      if (!p || p.id === state.player.id || p.isBot) continue;
       entries.push({ ...p, isYou: false, isBot: false });
-    }
-  }
-
-  // Bots
-  if (state.room?.botsEnabled && state.room?.bots) {
-    for (const b of state.room.bots) {
-      entries.push({ ...b, isYou: false, isBot: true });
     }
   }
 

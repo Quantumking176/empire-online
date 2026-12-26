@@ -61,12 +61,20 @@ if (!state || !state.player || !state.market) {
       startCash: 345,
       goalAmount: 0,
       exclusiveAssets: true,
-      botsEnabled: true,
-      bots: createInitialBots(),
+      botsEnabled: false,
+      bots: [],
       remotePlayers: {}
     },
-    feed: ['Welcome to Empire Online! Tap the card area to earn or open the Room pill to play with friends.']
+    feed: ['Welcome to Empire Online! Tap the Room pill to create or join an online room with friends.']
   };
+  saveLocalState(state);
+} else {
+  // Migrate older saves: disable bots & remove bot auctions
+  state.room.botsEnabled = false;
+  state.room.bots = [];
+  if (Array.isArray(state.auctions)) {
+    state.auctions = state.auctions.filter(a => !String(a.sellerId || '').startsWith('bot_'));
+  }
   saveLocalState(state);
 }
 
@@ -132,7 +140,7 @@ function updateTopBar() {
     pill.textContent = `${state.room.code} • Online`;
     dot.classList.add('online');
   } else {
-    pill.textContent = state.room.botsEnabled ? 'Demo • 3 Rivals' : 'Solo Mode';
+    pill.textContent = 'Offline • Tap to Join';
     dot.classList.remove('online');
   }
   const liveAuctions = (state.auctions || []).filter(a => a.endsAt > Date.now()).length;
@@ -247,10 +255,7 @@ function render() {
 function renderEarnings() {
   const p = state.player;
   const t = getTotals(p, state.market);
-  const payout = getClickPayout(p.clickLevel);
-  const nextPayout = getClickPayout(p.clickLevel + 1);
-  const target = getClickLevelTarget(p.clickLevel);
-  const pct = Math.min(100, (p.clickProgress / target) * 100);
+  const payout = getClickPayout();
 
   mainEl.innerHTML = `
     <div class="earnings-hero">
@@ -268,20 +273,9 @@ function renderEarnings() {
       </div>
 
       <div class="clicker-level-card">
-        <div class="clicker-rate-row">
+        <div class="clicker-rate-row" style="margin-bottom:0">
           <span class="clicker-rate mono">${fmtMoney(payout)}</span>
           <span class="clicker-rate-sub">per click</span>
-        </div>
-        <div class="clicker-meta-row">
-          <span>${p.clickLevel} level</span>
-          <span>▲ ${fmtMoney(nextPayout - payout)} per click</span>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill" id="click-progress-fill" style="width:${pct.toFixed(1)}%"></div>
-        </div>
-        <div class="clicker-next-row mono">
-          <span>${fmtCompact(p.clickProgress)}</span>
-          <span>${fmtCompact(target)}</span>
         </div>
       </div>
     </div>
@@ -299,17 +293,9 @@ function renderEarnings() {
 
   const zone = $('#click-zone');
   zone.addEventListener('pointerdown', e => {
-    const earned = getClickPayout(state.player.clickLevel);
+    const earned = getClickPayout();
     state.player.cash += earned;
-    state.player.clickProgress += earned;
     state.player.stats.earnedClicker += earned;
-
-    let leveled = false;
-    while (state.player.clickProgress >= getClickLevelTarget(state.player.clickLevel)) {
-      state.player.clickProgress -= getClickLevelTarget(state.player.clickLevel);
-      state.player.clickLevel += 1;
-      leveled = true;
-    }
 
     const rect = zone.getBoundingClientRect();
     const fx = document.createElement('div');
@@ -320,18 +306,8 @@ function renderEarnings() {
     zone.appendChild(fx);
     setTimeout(() => fx.remove(), 750);
 
-    if (leveled) {
-      toast(`Level Up! Clicker Lv ${state.player.clickLevel} (${fmtMoney(getClickPayout(state.player.clickLevel))}/click)`, 'success');
-      renderEarnings();
-    } else {
-      const bal = $('#live-balance');
-      if (bal) bal.textContent = fmtMoney(state.player.cash);
-      const fill = $('#click-progress-fill');
-      if (fill) {
-        const tgt = getClickLevelTarget(state.player.clickLevel);
-        fill.style.width = `${Math.min(100, (state.player.clickProgress / tgt) * 100)}%`;
-      }
-    }
+    const bal = $('#live-balance');
+    if (bal) bal.textContent = fmtMoney(state.player.cash);
     saveLocalState(state);
   });
 }
@@ -804,7 +780,7 @@ function renderProfile() {
         player: createInitialPlayer(state.player.name, 345),
         market: m,
         auctions: createInitialAuctions(m),
-        room: { ...state.room, bots: createInitialBots(), remotePlayers: {} },
+        room: { ...state.room, botsEnabled: false, bots: [], remotePlayers: {} },
         feed: ['Fresh start! Good luck!']
       };
       saveLocalState(state);
@@ -1539,7 +1515,7 @@ function openForbsModal() {
   const lb = buildLeaderboard(state);
   openModal(`
     <h3 class="modal-title">🏆 Live Forbs List</h3>
-    <p class="modal-sub">${state.room.online ? `Room ${state.room.code} • Live Online` : 'Demo Room • Real-time Rivals'}</p>
+    <p class="modal-sub">${state.room.online ? `Room ${state.room.code} • Live Online` : 'Join or create an online room to compete with friends!'}</p>
     ${lb.map((pl, idx) => `
       <div class="player-row">
         <div class="player-rank ${idx === 0 ? 'top1' : idx === 1 ? 'top2' : idx === 2 ? 'top3' : ''}">${idx + 1}</div>
@@ -1679,30 +1655,20 @@ function openRoomModal() {
   const inviteLink = state.room.online ? `${location.origin}${location.pathname}?room=${state.room.code}` : '';
   openModal(`
     <h3 class="modal-title">🌐 Multiplayer Room</h3>
-    <p class="modal-sub">Play online with friends via a room code, or keep Demo Mode with AI rivals.</p>
+    <p class="modal-sub">Connected to your live online server. Create a room or join with your friend's code!</p>
 
     <label class="field-label">Your Display Name</label>
     <input class="text-input" id="inp-player-name" value="${state.player.name}" maxlength="20" />
-
-    <div style="display:flex;align-items:center;justify-content:space-between;margin:12px 0;">
-      <span style="font-size:13px;font-weight:700">AI Rival Tycoons (fill room)</span>
-      <input type="checkbox" id="chk-bots" ${state.room.botsEnabled ? 'checked' : ''} style="width:18px;height:18px" />
-    </div>
 
     <div style="display:flex;align-items:center;justify-content:space-between;margin:12px 0;">
       <span style="font-size:13px;font-weight:700">Exclusive Real Estate & Islands</span>
       <input type="checkbox" id="chk-excl" ${state.room.exclusiveAssets ? 'checked' : ''} style="width:18px;height:18px" />
     </div>
 
-    <button class="btn btn-primary btn-sm btn-full" id="btn-save-profile" type="button">Save Settings</button>
+    <button class="btn btn-primary btn-sm btn-full" id="btn-save-profile" type="button">Save Name & Settings</button>
 
     <div class="divider"></div>
-    <div style="font-weight:800;margin-bottom:6px">Online Setup (Firebase RTDB URL)</div>
-    <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px">Free 2-min setup so friends anywhere on Android/iOS can play live together.</div>
-    <input class="text-input" id="inp-fb-url" placeholder="https://your-app-default-rtdb.firebaseio.com" value="${fbUrl}" />
-    <button class="btn btn-secondary btn-sm btn-full" id="btn-save-fb" style="margin-top:8px" type="button">Save Online Server URL</button>
-
-    <div class="btn-row" style="margin-top:12px;margin-bottom:8px">
+    <div class="btn-row" style="margin-top:8px;margin-bottom:8px">
       <button class="btn btn-success btn-sm" id="btn-create-room" ${fbUrl ? '' : 'disabled'} type="button">Create Online Room</button>
       <button class="btn btn-primary btn-sm" id="btn-join-room-toggle" ${fbUrl ? '' : 'disabled'} type="button">Join Room Code</button>
     </div>
@@ -1728,17 +1694,11 @@ function openRoomModal() {
   $('#btn-save-profile').onclick = () => {
     const nm = $('#inp-player-name').value.trim();
     if (nm) state.player.name = nm;
-    state.room.botsEnabled = $('#chk-bots').checked;
     state.room.exclusiveAssets = $('#chk-excl').checked;
     saveLocalState(state);
     updateTopBar();
     toast('Settings saved!', 'success');
     render();
-  };
-  $('#btn-save-fb').onclick = () => {
-    setFirebaseUrl($('#inp-fb-url').value);
-    toast('Firebase URL updated!', 'success');
-    openRoomModal();
   };
   $('#btn-join-room-toggle').onclick = () => $('#join-room-box').classList.toggle('hidden');
   $('#btn-create-room').onclick = async () => {

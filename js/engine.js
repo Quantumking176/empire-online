@@ -76,10 +76,8 @@ export function createInitialPlayer(name = 'You', startCash = 345) {
   };
 }
 
-export function getClickPayout(level) {
-  // Matches screenshot vibe: Lv 1 = $2.50/click, +$1.60 next level
-  if (level === 1) return 2.5;
-  return Number((2.5 + (level - 1) * 1.6 * Math.pow(1.25, Math.min(level - 2, 12))).toFixed(2));
+export function getClickPayout() {
+  return 10;
 }
 
 export function getClickLevelTarget(level) {
