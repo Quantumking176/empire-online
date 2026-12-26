@@ -1,0 +1,17 @@
+{
+  "name": "empire-online",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Empire Online — Multiplayer Business Tycoon",
+  "scripts": {
+    "prepare-www": "rm -rf www && mkdir -p www && cp -r index.html manifest.json css js www/",
+    "cap:sync": "npm run prepare-www && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/core": "^6.1.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.2"
+  }
+}

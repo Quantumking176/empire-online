@@ -1,0 +1,12 @@
+{
+  "appId": "com.quantumking.empireonline",
+  "appName": "Empire Online",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#FFFFFF",
+    "allowMixedContent": false
+  }
+}
