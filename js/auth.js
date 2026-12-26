@@ -1,13 +1,14 @@
 // Cloud Save & Account Module (Firebase Auth + Realtime Database)
-import { DEFAULT_FIREBASE_URL } from './multiplayer.js?v=6';
+import { DEFAULT_FIREBASE_URL } from './multiplayer.js?v=7';
 
 const AUTH_CFG_KEY = 'business_empire_fb_apikey';
 const AUTH_SESSION_KEY = 'business_empire_auth_session';
 
 // Paste your Firebase Web API Key here (from Firebase Console → Project Settings → General)
 // once enabled, everyone gets login automatically without pasting anything.
-export const DEFAULT_FIREBASE_API_KEY = '';
+export const DEFAULT_FIREBASE_API_KEY = 'AIzaSyDMxiJNBeQvc06NYW8_MwLCxaLQqWne2PA';
 export const DEFAULT_AUTH_DOMAIN = 'business-empire001.firebaseapp.com';
+export const DEFAULT_APP_ID = '1:617748478498:web:6dce8dabe3f906c31a287b';
 
 export function getFirebaseApiKey() {
   try {
@@ -102,7 +103,8 @@ export async function signInWithGoogle() {
         apiKey,
         authDomain: DEFAULT_AUTH_DOMAIN,
         databaseURL: DEFAULT_FIREBASE_URL,
-        projectId: 'business-empire001'
+        projectId: 'business-empire001',
+        appId: DEFAULT_APP_ID
       });
   const auth = getAuth(app);
   const provider = new GoogleAuthProvider();
