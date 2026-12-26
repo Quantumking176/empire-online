@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#FFFFFF" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>Empire Online — Multiplayer Business Tycoon</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Status / Multiplayer Bar -->
+    <header class="top-bar" id="top-bar">
+      <button class="room-pill" id="btn-room-modal" type="button" aria-label="Multiplayer room settings">
+        <span class="status-dot" id="mp-status-dot"></span>
+        <span id="room-pill-label">Local • Demo</span>
+      </button>
+      <div class="top-bar-right">
+        <button class="icon-btn" id="btn-market-hub" type="button" title="Live Deals & Auctions" aria-label="Deals and Auctions">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 3h5v5"></path><path d="M8 21H3v-5"></path>
+            <path d="M21 3l-7 7"></path><path d="M3 21l7-7"></path>
+          </svg>
+          <span class="badge-dot hidden" id="deals-badge"></span>
+        </button>
+        <button class="icon-btn" id="btn-forbs-quick" type="button" title="Live Leaderboard" aria-label="Leaderboard">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"></path><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"></path>
+            <path d="M4 22h16"></path><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"></path>
+            <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"></path>
+            <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Live Event Banner (when active) -->
+    <div id="event-banner" class="event-banner hidden"></div>
+
+    <!-- Main Scrollable Content -->
+    <main id="main-content" class="main-content"></main>
+
+    <!-- Bottom Navigation (matches original 5 tabs) -->
+    <nav class="bottom-nav" id="bottom-nav" aria-label="Main navigation">
+      <button class="nav-item" data-tab="investing" type="button">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 3v18h18"></path>
+          <path d="M7 16v-4"></path><path d="M12 16V9"></path><path d="M17 16V6"></path>
+          <path d="M7 10l5-4 5-2"></path>
+        </svg>
+        <span>Investing</span>
+      </button>
+      <button class="nav-item" data-tab="business" type="button">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="3" width="10" height="18" rx="1"></rect>
+          <rect x="14" y="9" width="6" height="12" rx="1"></rect>
+          <path d="M8 7h2M8 11h2M8 15h2M17 13h1M17 17h1"></path>
+        </svg>
+        <span>Business</span>
+      </button>
+      <button class="nav-item active" data-tab="earnings" type="button">
+        <div class="nav-dollar-circle">$</div>
+        <span>Earnings</span>
+      </button>
+      <button class="nav-item" data-tab="items" type="button">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="8" height="8" rx="1.5"></rect>
+          <rect x="13" y="3" width="8" height="8" rx="1.5"></rect>
+          <rect x="3" y="13" width="8" height="8" rx="1.5"></rect>
+          <rect x="13" y="13" width="8" height="8" rx="1.5"></rect>
+        </svg>
+        <span>Items</span>
+      </button>
+      <button class="nav-item" data-tab="profile" type="button">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"></circle>
+          <circle cx="12" cy="10" r="3"></circle>
+          <path d="M7 18.8c1.1-2 2.9-3 5-3s3.9 1 5 3"></path>
+        </svg>
+        <span>Profile</span>
+      </button>
+    </nav>
+
+    <!-- Slide-up Modal / Bottom Sheet -->
+    <div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+      <div class="modal-sheet" id="modal-sheet">
+        <div class="modal-handle"></div>
+        <div id="modal-body"></div>
+      </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

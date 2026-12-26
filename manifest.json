@@ -1,0 +1,10 @@
+{
+  "name": "Empire Online — Multiplayer Business Tycoon",
+  "short_name": "Empire Online",
+  "description": "Multiplayer business empire simulator with live shared stocks, exclusive real estate, player banks, auctions, and friend leaderboards.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#2979FF",
+  "orientation": "portrait"
+}
