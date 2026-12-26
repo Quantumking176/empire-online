@@ -11,7 +11,7 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js?v=2';
+} from './data.js?v=3';
 import {
   fmtMoney,
   fmtCompact,
@@ -31,7 +31,7 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js?v=2';
+} from './engine.js?v=3';
 import {
   getFirebaseUrl,
   setFirebaseUrl,
@@ -42,10 +42,16 @@ import {
   pushPlayerToOnline,
   pushMarketToOnline,
   pushAuctionsToOnline,
+  sendInboxMessageOnline,
+  fetchInboxOnline,
+  deleteInboxMessageOnline,
+  pushTrophyOnline,
+  pushFeedOnline,
   fetchRoomOnline,
   createOnlineRoom,
+  setRoomWinnerOnline,
   buildLeaderboard
-} from './multiplayer.js?v=2';
+} from './multiplayer.js?v=3';
 
 // ======================== STATE ========================
 let state = loadLocalState();
@@ -113,8 +119,175 @@ function toast(msg, type = '') {
   }, 2800);
 }
 
-function addFeed(msg) {
+function addFeed(msg, syncOnline = false) {
   state.feed = [msg, ...(state.feed || [])].slice(0, 20);
+  if (syncOnline && state.room?.online && state.room?.code) {
+    pushFeedOnline(state.room.code, msg).catch(() => {});
+  }
+}
+
+async function copyText(text, label = 'Copied!') {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label, 'success');
+  } catch {
+    toast(`Copy manually: ${text}`);
+  }
+}
+
+function getPendingOffers() {
+  return (state.inbox || []).filter(m => m && (m.type === 'buy_offer'));
+}
+
+function claimTrophyIfFirst(key, label) {
+  state.room.trophies = state.room.trophies || {};
+  if (state.room.trophies[key]) return;
+  const entry = { key, label, playerId: state.player.id, playerName: state.player.name, at: Date.now() };
+  if (state.room.online && state.room.code) {
+    pushTrophyOnline(state.room.code, key, entry).then(res => {
+      if (res) {
+        state.room.trophies[key] = res;
+        if (res.playerId === state.player.id) {
+          addFeed(`🏆 FIRST IN ROOM: ${state.player.name} unlocked ${label}!`, true);
+          toast(`🏆 First in room: ${label}!`, 'success');
+        }
+        saveLocalState(state);
+      }
+    }).catch(() => {});
+  } else {
+    state.room.trophies[key] = entry;
+    addFeed(`🏆 Unlocked ${label}!`);
+  }
+}
+
+function checkTrophiesAndRace() {
+  const ins = getUnlockedInsignias(state.player, state.market);
+  for (const x of ins) {
+    if (x.unlocked) claimTrophyIfFirst(`ins_${x.id}`, x.name);
+  }
+  for (const b of state.player.businesses) {
+    if (b.isMerger) {
+      const m = getMergerDef(b.id);
+      if (m) claimTrophyIfFirst(`mrg_${m.id}`, `${m.name} Merger`);
+    }
+  }
+  // Timed Season / Race check
+  const goal = state.room.goalAmount || 0;
+  const timerEnds = state.room.timerEndsAt || 0;
+  if (!state.room.winnerId && goal > 0) {
+    const t = getTotals(state.player, state.market);
+    if (t.fortune >= goal) {
+      state.room.winnerId = state.player.id;
+      state.room.winnerName = state.player.name;
+      addFeed(`🎉 ${state.player.name} WON THE RACE to ${fmtCompact(goal)}!`, true);
+      toast(`🎉 YOU WON the race to ${fmtCompact(goal)}!`, 'success');
+      if (state.room.online) setRoomWinnerOnline(state.room.code, state.player.id, state.player.name).catch(() => {});
+      saveLocalState(state);
+    }
+  }
+  if (!state.room.winnerId && timerEnds > 0 && Date.now() >= timerEnds) {
+    const lb = buildLeaderboard(state);
+    if (lb.length > 0) {
+      const top = lb[0];
+      state.room.winnerId = top.id;
+      state.room.winnerName = top.name;
+      addFeed(`🏁 TIME UP! ${top.name} won with ${fmtCompact(top.fortune)}!`, true);
+      toast(`🏁 Race finished! Winner: ${top.name}`, 'success');
+      if (state.room.online) setRoomWinnerOnline(state.room.code, top.id, top.name).catch(() => {});
+      saveLocalState(state);
+    }
+  }
+}
+
+async function processOnlineInbox() {
+  if (!state.room.online || !getFirebaseUrl()) return;
+  try {
+    const data = await fetchInboxOnline(state.room.code, state.player.id);
+    if (!data) return;
+    state.inbox = state.inbox || [];
+    for (const [msgId, msg] of Object.entries(data)) {
+      if (!msg) continue;
+      if (msg.type === 'wire') {
+        state.player.cash += Number(msg.amount || 0);
+        addFeed(`💸 Received ${fmtCompact(msg.amount)} from ${msg.fromName}!`);
+        toast(`💸 Received ${fmtCompact(msg.amount)} from ${msg.fromName}!`, 'success');
+        await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
+      } else if (msg.type === 'bank_deposit_in') {
+        const bank = state.player.businesses.find(b => !b.isMerger && b.id === 'bank');
+        if (bank) bank.vault = (bank.vault || 0) + Number(msg.amount || 0);
+        toast(`🏦 ${msg.fromName} deposited ${fmtCompact(msg.amount)} in your bank!`, 'success');
+        await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
+      } else if (msg.type === 'bank_loan_in') {
+        toast(`🏦 ${msg.fromName} borrowed ${fmtCompact(msg.amount)} from your bank!`);
+        await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
+      } else if (msg.type === 'auction_payout') {
+        state.player.cash += Number(msg.amount || 0);
+        toast(`🔨 Auction sold! +${fmtCompact(msg.amount)} for ${msg.itemName}`, 'success');
+        addFeed(`🔨 ${msg.itemName} sold for ${fmtCompact(msg.amount)}!`);
+        await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
+      } else if (msg.type === 'offer_accepted') {
+        if (msg.itemType === 're' && !state.player.realEstate.includes(msg.itemId)) state.player.realEstate.push(msg.itemId);
+        if (msg.itemType === 'island' && !state.player.islands.includes(msg.itemId)) state.player.islands.push(msg.itemId);
+        state.market.owners[msg.itemId] = { playerId: state.player.id, playerName: state.player.name, price: msg.amount };
+        toast(`🤝 ${msg.fromName} accepted your offer for ${msg.itemName}!`, 'success');
+        await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
+      } else if (msg.type === 'offer_declined') {
+        state.player.cash += Number(msg.amount || 0);
+        toast(`Offer declined for ${msg.itemName}. Refunded ${fmtCompact(msg.amount)}.`);
+        await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
+      } else if (msg.type === 'buy_offer') {
+        if (!state.inbox.some(x => x.id === msg.id)) {
+          state.inbox.push(msg);
+          toast(`📩 New offer: ${fmtCompact(msg.amount)} for ${msg.itemName}!`);
+        }
+      }
+    }
+    saveLocalState(state);
+    updateTopBar();
+  } catch {
+    // ignore transient network errors
+  }
+}
+
+function settleExpiredAuctions() {
+  const now = Date.now();
+  const kept = [];
+  let changed = false;
+  for (const a of state.auctions || []) {
+    if (a.endsAt > now) {
+      kept.push(a);
+      continue;
+    }
+    changed = true;
+    if (a.highestBidderId === state.player.id) {
+      if (state.player.cash >= a.currentBid) {
+        state.player.cash -= a.currentBid;
+        if (a.itemType === 'collectible' && !state.player.collectibles.includes(a.itemId)) state.player.collectibles.push(a.itemId);
+        if (a.itemType === 're' && !state.player.realEstate.includes(a.itemId)) state.player.realEstate.push(a.itemId);
+        if (a.itemType === 'island' && !state.player.islands.includes(a.itemId)) state.player.islands.push(a.itemId);
+        if (a.itemType === 're' || a.itemType === 'island') {
+          state.market.owners[a.itemId] = { playerId: state.player.id, playerName: state.player.name, price: a.currentBid };
+        }
+        toast(`🏆 You won auction: ${a.itemName}!`, 'success');
+        if (state.room.online && a.sellerId && a.sellerId !== 'system' && a.sellerId !== state.player.id) {
+          sendInboxMessageOnline(state.room.code, a.sellerId, {
+            id: uid('msg'), type: 'auction_payout', amount: a.currentBid, itemName: a.itemName, fromName: state.player.name
+          }).catch(() => {});
+        }
+      }
+    } else if (a.sellerId === state.player.id && !a.highestBidderId) {
+      // Unsold: return item to seller
+      if (a.itemType === 'collectible' && !state.player.collectibles.includes(a.itemId)) state.player.collectibles.push(a.itemId);
+      if (a.itemType === 're' && !state.player.realEstate.includes(a.itemId)) state.player.realEstate.push(a.itemId);
+      if (a.itemType === 'island' && !state.player.islands.includes(a.itemId)) state.player.islands.push(a.itemId);
+      toast(`Auction expired unsold: ${a.itemName}`);
+    }
+  }
+  if (changed) {
+    state.auctions = kept;
+    saveLocalState(state);
+    if (state.room.online) pushAuctionsToOnline(state).catch(() => {});
+  }
 }
 
 function openModal(html) {
@@ -144,12 +317,20 @@ function updateTopBar() {
     dot.classList.remove('online');
   }
   const liveAuctions = (state.auctions || []).filter(a => a.endsAt > Date.now()).length;
-  badge.classList.toggle('hidden', liveAuctions === 0);
+  const offers = getPendingOffers().length;
+  badge.classList.toggle('hidden', liveAuctions === 0 && offers === 0);
 
   const eb = $('#event-banner');
-  if (state.market.activeEvent && state.market.activeEvent.expiresAt > Date.now()) {
+  if (state.room.winnerName) {
+    eb.innerHTML = `<span>🏆 WINNER: <strong>${state.room.winnerName}</strong></span><span>${state.room.goalAmount ? fmtCompact(state.room.goalAmount) + ' Race' : 'Season Over'}</span>`;
+    eb.classList.remove('hidden');
+  } else if (state.market.activeEvent && state.market.activeEvent.expiresAt > Date.now()) {
     const secs = Math.max(0, Math.ceil((state.market.activeEvent.expiresAt - Date.now()) / 1000));
     eb.innerHTML = `<span>${state.market.activeEvent.label}</span><span class="mono">${secs}s</span>`;
+    eb.classList.remove('hidden');
+  } else if (state.room.timerEndsAt && state.room.timerEndsAt > Date.now()) {
+    const mins = Math.max(1, Math.ceil((state.room.timerEndsAt - Date.now()) / 60000));
+    eb.innerHTML = `<span>🏁 Race Mode${state.room.goalAmount ? ` • Goal ${fmtCompact(state.room.goalAmount)}` : ''}</span><span class="mono">${mins}m left</span>`;
     eb.classList.remove('hidden');
   } else {
     state.market.activeEvent = null;
@@ -1281,24 +1462,46 @@ function renderReMarket() {
       const owner = state.market.owners[r.id];
       const buyoutPrice = Math.round(r.price * 1.35);
       openModal(`
-        <h3 class="modal-title">Hostile Buyout: ${r.name}</h3>
-        <p class="modal-sub">Currently owned by <strong>${owner.playerName}</strong>. Pay a 35% premium to take over ownership.</p>
+        <h3 class="modal-title">${r.name}</h3>
+        <p class="modal-sub">Currently owned by <strong>${owner.playerName}</strong>.</p>
         <div class="info-box">
-          <div class="info-row"><span>Buyout Price</span><strong class="mono">${fmtMoney(buyoutPrice)}</strong></div>
+          <div class="info-row"><span>Instant Buyout (+35%)</span><strong class="mono">${fmtMoney(buyoutPrice)}</strong></div>
           <div class="info-row"><span>Rent Income</span><strong class="mono" style="color:var(--green)">+${fmtCompact(r.rentPerHour)}/hr</strong></div>
         </div>
-        <button class="btn btn-orange btn-full" id="confirm-buyout" ${state.player.cash >= buyoutPrice ? '' : 'disabled'} type="button">Buyout for ${fmtCompact(buyoutPrice)}</button>
+        <button class="btn btn-orange btn-full" id="confirm-buyout" ${state.player.cash >= buyoutPrice ? '' : 'disabled'} type="button">Instant Buyout (${fmtCompact(buyoutPrice)})</button>
+
+        <div class="divider"></div>
+        <div style="font-weight:800;font-size:13px;margin-bottom:4px">🤝 Or Send Private Offer</div>
+        <div style="display:flex;gap:8px">
+          <input class="text-input mono" id="inp-offer-amt" type="number" min="1" value="${Math.round(r.price * 1.1)}" />
+          <button class="btn btn-primary btn-sm" id="btn-send-offer" type="button">Send Offer</button>
+        </div>
       `);
       $('#confirm-buyout').onclick = () => {
         if (state.player.cash < buyoutPrice) return;
         state.player.cash -= buyoutPrice;
         state.player.realEstate.push(r.id);
         state.market.owners[r.id] = { playerId: state.player.id, playerName: state.player.name, price: buyoutPrice };
-        addFeed(`⚡ ${state.player.name} bought out ${r.name} from ${owner.playerName}!`);
+        addFeed(`⚡ ${state.player.name} bought out ${r.name} from ${owner.playerName}!`, true);
         saveLocalState(state);
+        if (state.room.online) pushMarketToOnline(state).catch(() => {});
         closeModal();
         toast(`Took over ${r.name}!`, 'success');
         render();
+      };
+      $('#btn-send-offer').onclick = async () => {
+        const amt = Math.max(0, Number($('#inp-offer-amt').value) || 0);
+        if (amt <= 0 || state.player.cash < amt) return toast('Insufficient cash', 'error');
+        state.player.cash -= amt;
+        if (state.room.online) {
+          await sendInboxMessageOnline(state.room.code, owner.playerId, {
+            id: uid('msg'), type: 'buy_offer', itemType: 're', itemId: r.id, itemName: r.name,
+            amount: amt, fromId: state.player.id, fromName: state.player.name, at: Date.now()
+          }).catch(() => {});
+        }
+        saveLocalState(state);
+        closeModal();
+        toast(`Sent ${fmtCompact(amt)} offer to ${owner.playerName}!`, 'success');
       };
     };
   });
@@ -1513,16 +1716,29 @@ function renderInsigniaView() {
 // ======================== MULTIPLAYER MODALS ========================
 function openForbsModal() {
   const lb = buildLeaderboard(state);
+  const goal = state.room.goalAmount || 0;
+  const trophies = Object.values(state.room.trophies || {});
   openModal(`
     <h3 class="modal-title">🏆 Live Forbs List</h3>
     <p class="modal-sub">${state.room.online ? `Room ${state.room.code} • Live Online` : 'Join or create an online room to compete with friends!'}</p>
+
+    ${goal > 0 ? `
+      <div class="info-box" style="background:var(--blue-soft)">
+        <div style="display:flex;justify-content:space-between;font-weight:800;font-size:12px;margin-bottom:5px">
+          <span>🏁 Race to ${fmtCompact(goal)}</span>
+          <span class="mono">${state.room.winnerName ? `Winner: ${state.room.winnerName}` : `${Math.min(100, ((lb[0]?.fortune || 0) / goal) * 100).toFixed(1)}%`}</span>
+        </div>
+        <div class="progress-track light"><div class="progress-fill blue" style="width:${Math.min(100, ((lb[0]?.fortune || 0) / goal) * 100)}%"></div></div>
+      </div>
+    ` : ''}
+
     ${lb.map((pl, idx) => `
       <div class="player-row">
         <div class="player-rank ${idx === 0 ? 'top1' : idx === 1 ? 'top2' : idx === 2 ? 'top3' : ''}">${idx + 1}</div>
         <div style="flex:1;min-width:0">
           <div style="font-size:15px;font-weight:800">
             ${pl.name}
-            ${pl.isYou ? '<span class="tag-you">YOU</span>' : pl.isBot ? '<span class="tag-bot">RIVAL</span>' : ''}
+            ${pl.isYou ? '<span class="tag-you">YOU</span>' : ''}
           </div>
           <div style="font-size:12px;color:var(--text-muted)">+${fmtCompact(pl.incomeHr)}/hr • ${pl.bizCount || 0} biz</div>
         </div>
@@ -1532,7 +1748,14 @@ function openForbsModal() {
         </div>
       </div>
     `).join('')}
-    <button class="btn btn-soft btn-full" id="close-forbs" style="margin-top:10px" type="button">Close</button>
+
+    ${trophies.length > 0 ? `
+      <div class="divider"></div>
+      <div style="font-weight:800;font-size:13px;margin-bottom:6px">🥇 Room Firsts (Trophies)</div>
+      ${trophies.map(tr => `<div class="info-row" style="font-size:12px"><span>${tr.label}</span><strong>${tr.playerName}</strong></div>`).join('')}
+    ` : ''}
+
+    <button class="btn btn-soft btn-full" id="close-forbs" style="margin-top:12px" type="button">Close</button>
   `);
   $('#close-forbs').onclick = closeModal;
   modalBody.querySelectorAll('[data-interact]').forEach(b => {
@@ -1544,12 +1767,14 @@ function openForbsModal() {
 }
 
 function openPlayerInteractModal(target) {
+  const myDeps = (state.player.bankDeposits || []).filter(d => d.toPlayerId === target.id);
+  const myLoans = (state.player.bankLoans || []).filter(l => l.fromPlayerId === target.id);
   openModal(`
     <h3 class="modal-title">${target.name}</h3>
     <p class="modal-sub">Fortune: <strong class="mono">${fmtCompact(target.fortune)}</strong> • Income: <strong class="mono">${fmtCompact(target.incomeHr)}/hr</strong></p>
 
     <div class="info-box">
-      <div style="font-weight:800;margin-bottom:6px">💸 Wire Cash</div>
+      <div style="font-weight:800;margin-bottom:6px">💸 Wire Cash (Live Online)</div>
       <div style="display:flex;gap:8px;">
         <input class="text-input mono" id="wire-amt" type="number" min="1" value="1000" />
         <button class="btn btn-primary btn-sm" id="btn-send-wire" type="button">Send</button>
@@ -1565,65 +1790,193 @@ function openPlayerInteractModal(target) {
           <button class="btn btn-primary btn-sm" id="btn-dep-bank" type="button">Deposit $5K</button>
           <button class="btn btn-secondary btn-sm" id="btn-loan-bank" type="button">Borrow $10K</button>
         </div>
+        ${myDeps.length > 0 ? `<button class="btn btn-success btn-sm btn-full" id="btn-withdraw-dep" style="margin-top:8px" type="button">Withdraw ${fmtCompact(myDeps.reduce((s, d) => s + d.amount, 0))}</button>` : ''}
+        ${myLoans.length > 0 ? `<button class="btn btn-danger btn-sm btn-full" id="btn-repay-loan" style="margin-top:8px" type="button">Repay Loan ${fmtCompact(myLoans.reduce((s, l) => s + l.amount, 0))}</button>` : ''}
       </div>
     ` : ''}
 
     <button class="btn btn-soft btn-full" id="btn-back-forbs" type="button">Back to Leaderboard</button>
   `);
   $('#btn-back-forbs').onclick = openForbsModal;
-  $('#btn-send-wire').onclick = () => {
+  $('#btn-send-wire').onclick = async () => {
     const amt = Math.max(0, Number($('#wire-amt').value) || 0);
     if (amt <= 0 || state.player.cash < amt) return toast('Insufficient cash', 'error');
     state.player.cash -= amt;
-    if (target.isBot) {
-      const bot = state.room.bots.find(x => x.id === target.id);
-      if (bot) { bot.cash += amt; bot.fortune += amt; }
+    if (state.room.online) {
+      await sendInboxMessageOnline(state.room.code, target.id, {
+        id: uid('msg'), type: 'wire', amount: amt, fromId: state.player.id, fromName: state.player.name, at: Date.now()
+      }).catch(() => {});
     }
-    addFeed(`💸 ${state.player.name} wired ${fmtCompact(amt)} to ${target.name}`);
+    addFeed(`💸 ${state.player.name} wired ${fmtCompact(amt)} to ${target.name}`, true);
     saveLocalState(state);
     toast(`Sent ${fmtCompact(amt)} to ${target.name}!`, 'success');
     openPlayerInteractModal(target);
   };
   if (target.bankOpen) {
-    $('#btn-dep-bank').onclick = () => {
+    $('#btn-dep-bank').onclick = async () => {
       if (state.player.cash < 5000) return toast('Need $5,000 cash', 'error');
       state.player.cash -= 5000;
       state.player.bankDeposits.push({ toPlayerId: target.id, toPlayerName: target.name, amount: 5000, rate: target.depositRate, createdAt: Date.now() });
+      if (state.room.online) {
+        await sendInboxMessageOnline(state.room.code, target.id, {
+          id: uid('msg'), type: 'bank_deposit_in', amount: 5000, fromName: state.player.name, at: Date.now()
+        }).catch(() => {});
+      }
       saveLocalState(state);
       toast(`Deposited $5,000 at ${target.depositRate.toFixed(2)}%`, 'success');
+      openPlayerInteractModal(target);
     };
-    $('#btn-loan-bank').onclick = () => {
+    $('#btn-loan-bank').onclick = async () => {
       state.player.cash += 10000;
       state.player.bankLoans.push({ fromPlayerId: target.id, fromPlayerName: target.name, amount: 10000, rate: target.loanRate, createdAt: Date.now() });
+      if (state.room.online) {
+        await sendInboxMessageOnline(state.room.code, target.id, {
+          id: uid('msg'), type: 'bank_loan_in', amount: 10000, fromName: state.player.name, at: Date.now()
+        }).catch(() => {});
+      }
       saveLocalState(state);
       toast(`Borrowed $10,000 from ${target.name}'s bank`, 'success');
+      openPlayerInteractModal(target);
+    };
+    const wBtn = $('#btn-withdraw-dep');
+    if (wBtn) wBtn.onclick = () => {
+      const total = myDeps.reduce((s, d) => s + d.amount, 0);
+      state.player.cash += total;
+      state.player.bankDeposits = state.player.bankDeposits.filter(d => d.toPlayerId !== target.id);
+      saveLocalState(state);
+      toast(`Withdrew ${fmtCompact(total)}!`, 'success');
+      openPlayerInteractModal(target);
+    };
+    const rBtn = $('#btn-repay-loan');
+    if (rBtn) rBtn.onclick = () => {
+      const total = myLoans.reduce((s, l) => s + l.amount, 0);
+      if (state.player.cash < total) return toast('Not enough cash to repay', 'error');
+      state.player.cash -= total;
+      state.player.bankLoans = state.player.bankLoans.filter(l => l.fromPlayerId !== target.id);
+      saveLocalState(state);
+      toast(`Repaid ${fmtCompact(total)} loan!`, 'success');
+      openPlayerInteractModal(target);
+    };
+  }
+}
+
+function openListAuctionModal() {
+  const options = [];
+  for (const cid of state.player.collectibles || []) {
+    const it = ALL_COLLECTION_ITEMS.find(x => x.id === cid);
+    if (it) options.push({ key: `collectible:${it.id}`, label: `${it.emoji} ${it.name}`, basePrice: it.price });
+  }
+  for (const rid of state.player.realEstate || []) {
+    const r = REAL_ESTATE.find(x => x.id === rid);
+    if (r) options.push({ key: `re:${r.id}`, label: `🏠 ${r.name}`, basePrice: r.price });
+  }
+  for (const iid of state.player.islands || []) {
+    const isl = ISLANDS.find(x => x.id === iid);
+    if (isl) options.push({ key: `island:${isl.id}`, label: `🏝️ ${isl.name}`, basePrice: isl.price });
+  }
+  openModal(`
+    <h3 class="modal-title">🔨 List My Item on Auction</h3>
+    ${options.length === 0
+      ? `<div class="empty-state">Buy a collectible, property, or island first to auction it.</div>`
+      : `
+        <label class="field-label">Select Item</label>
+        <select class="text-input" id="auc-item-sel">
+          ${options.map(o => `<option value="${o.key}" data-price="${o.basePrice}" data-label="${o.label}">${o.label}</option>`).join('')}
+        </select>
+        <label class="field-label">Starting Bid ($)</label>
+        <input class="text-input mono" id="auc-start-bid" type="number" min="100" value="${options[0].basePrice}" />
+        <label class="field-label">Duration</label>
+        <select class="text-input" id="auc-dur">
+          <option value="5">5 minutes</option>
+          <option value="15" selected>15 minutes</option>
+          <option value="30">30 minutes</option>
+        </select>
+        <button class="btn btn-primary btn-full" id="btn-confirm-list-auc" style="margin-top:12px" type="button">Start Auction</button>
+      `
+    }
+    <button class="btn btn-soft btn-full" id="btn-back-deals" style="margin-top:8px" type="button">Back</button>
+  `);
+  $('#btn-back-deals').onclick = openDealsHubModal;
+  const sel = $('#auc-item-sel');
+  if (sel) {
+    sel.onchange = () => {
+      const opt = sel.options[sel.selectedIndex];
+      $('#auc-start-bid').value = opt.dataset.price || 1000;
+    };
+    $('#btn-confirm-list-auc').onclick = () => {
+      const opt = sel.options[sel.selectedIndex];
+      const [itemType, itemId] = opt.value.split(':');
+      const startBid = Math.max(100, Number($('#auc-start-bid').value) || 100);
+      const mins = Number($('#auc-dur').value) || 15;
+      if (itemType === 'collectible') state.player.collectibles = state.player.collectibles.filter(x => x !== itemId);
+      if (itemType === 're') state.player.realEstate = state.player.realEstate.filter(x => x !== itemId);
+      if (itemType === 'island') state.player.islands = state.player.islands.filter(x => x !== itemId);
+
+      const newAuc = {
+        id: uid('auc'),
+        itemType,
+        itemId,
+        itemName: opt.dataset.label,
+        sellerId: state.player.id,
+        sellerName: state.player.name,
+        currentBid: startBid,
+        highestBidderId: null,
+        highestBidderName: 'No bids yet',
+        endsAt: Date.now() + mins * 60000
+      };
+      state.auctions = [newAuc, ...(state.auctions || [])];
+      addFeed(`🔨 ${state.player.name} listed ${newAuc.itemName} starting at ${fmtCompact(startBid)}!`, true);
+      saveLocalState(state);
+      if (state.room.online) pushAuctionsToOnline(state).catch(() => {});
+      toast('Auction listed!', 'success');
+      openDealsHubModal();
     };
   }
 }
 
 function openDealsHubModal() {
   const auctions = (state.auctions || []).filter(a => a.endsAt > Date.now());
+  const offers = getPendingOffers();
   openModal(`
-    <h3 class="modal-title">🔄 Live Auctions & Activity</h3>
-    <p class="modal-sub">Bid against friends & rivals for rare items and islands.</p>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <h3 class="modal-title" style="margin:0">🔄 Deals & Auctions</h3>
+      <button class="btn btn-primary btn-sm" id="btn-list-my-auc" type="button">+ List Item</button>
+    </div>
+    <p class="modal-sub">Incoming offers, timed auctions & live room feed.</p>
+
+    ${offers.length > 0 ? `
+      <div style="font-weight:800;font-size:13px;margin-bottom:6px">📩 Incoming Offers</div>
+      ${offers.map(o => `
+        <div class="info-box" style="background:var(--blue-soft)">
+          <div style="font-size:13px;margin-bottom:6px"><strong>${o.fromName}</strong> offered <strong class="mono">${fmtCompact(o.amount)}</strong> for <strong>${o.itemName}</strong></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <button class="btn btn-success btn-sm" data-acc-offer="${o.id}" type="button">Accept</button>
+            <button class="btn btn-danger btn-sm" data-dec-offer="${o.id}" type="button">Decline</button>
+          </div>
+        </div>
+      `).join('')}
+      <div class="divider"></div>
+    ` : ''}
 
     ${auctions.map(a => {
       const mins = Math.max(1, Math.ceil((a.endsAt - Date.now()) / 60000));
       const nextBid = Math.round(a.currentBid * 1.1);
+      const isMine = a.sellerId === state.player.id;
       return `
         <div class="info-box">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
             <strong>${a.itemName}</strong>
             <span class="pill-badge blue">${mins}m left</span>
           </div>
+          <div class="info-row"><span>Seller</span><span>${a.sellerName}</span></div>
           <div class="info-row"><span>Top Bid</span><strong class="mono">${fmtCompact(a.currentBid)}</strong></div>
           <div class="info-row"><span>Leader</span><span>${a.highestBidderName}</span></div>
-          <button class="btn btn-primary btn-sm btn-full" style="margin-top:8px" data-bid="${a.id}" ${state.player.cash >= nextBid ? '' : 'disabled'} type="button">
-            Bid ${fmtCompact(nextBid)}
+          <button class="btn btn-primary btn-sm btn-full" style="margin-top:8px" data-bid="${a.id}" ${(isMine || state.player.cash < nextBid) ? 'disabled' : ''} type="button">
+            ${isMine ? 'Your Listing' : `Bid ${fmtCompact(nextBid)}`}
           </button>
         </div>
       `;
-    }).join('') || '<div class="empty-state">No live auctions right now.</div>'}
+    }).join('') || '<div class="empty-state">No live auctions right now. Tap <strong>+ List Item</strong> to start one!</div>'}
 
     <div class="divider"></div>
     <div style="font-weight:800;margin-bottom:8px;">📰 Room Feed</div>
@@ -1632,6 +1985,44 @@ function openDealsHubModal() {
     <button class="btn btn-soft btn-full" id="close-deals" style="margin-top:14px" type="button">Close</button>
   `);
   $('#close-deals').onclick = closeModal;
+  $('#btn-list-my-auc').onclick = openListAuctionModal;
+  modalBody.querySelectorAll('[data-acc-offer]').forEach(b => {
+    b.onclick = async () => {
+      const o = offers.find(x => x.id === b.dataset.accOffer);
+      if (!o) return;
+      state.player.cash += Number(o.amount || 0);
+      if (o.itemType === 're') state.player.realEstate = state.player.realEstate.filter(x => x !== o.itemId);
+      if (o.itemType === 'island') state.player.islands = state.player.islands.filter(x => x !== o.itemId);
+      state.market.owners[o.itemId] = { playerId: o.fromId, playerName: o.fromName, price: o.amount };
+      state.inbox = (state.inbox || []).filter(x => x.id !== o.id);
+      if (state.room.online) {
+        await sendInboxMessageOnline(state.room.code, o.fromId, {
+          id: uid('msg'), type: 'offer_accepted', amount: o.amount, itemType: o.itemType, itemId: o.itemId, itemName: o.itemName, fromName: state.player.name
+        }).catch(() => {});
+        await deleteInboxMessageOnline(state.room.code, state.player.id, o.id).catch(() => {});
+        await pushMarketToOnline(state).catch(() => {});
+      }
+      saveLocalState(state);
+      toast(`Accepted offer! +${fmtCompact(o.amount)}`, 'success');
+      openDealsHubModal();
+    };
+  });
+  modalBody.querySelectorAll('[data-dec-offer]').forEach(b => {
+    b.onclick = async () => {
+      const o = offers.find(x => x.id === b.dataset.decOffer);
+      if (!o) return;
+      state.inbox = (state.inbox || []).filter(x => x.id !== o.id);
+      if (state.room.online) {
+        await sendInboxMessageOnline(state.room.code, o.fromId, {
+          id: uid('msg'), type: 'offer_declined', amount: o.amount, itemName: o.itemName, fromName: state.player.name
+        }).catch(() => {});
+        await deleteInboxMessageOnline(state.room.code, state.player.id, o.id).catch(() => {});
+      }
+      saveLocalState(state);
+      toast('Offer declined');
+      openDealsHubModal();
+    };
+  });
   modalBody.querySelectorAll('[data-bid]').forEach(b => {
     b.onclick = () => {
       const a = state.auctions.find(x => x.id === b.dataset.bid);
@@ -1641,7 +2032,7 @@ function openDealsHubModal() {
       a.currentBid = nextBid;
       a.highestBidderId = state.player.id;
       a.highestBidderName = state.player.name;
-      addFeed(`🔨 ${state.player.name} bid ${fmtCompact(nextBid)} on ${a.itemName}`);
+      addFeed(`🔨 ${state.player.name} bid ${fmtCompact(nextBid)} on ${a.itemName}`, true);
       saveLocalState(state);
       if (state.room.online) pushAuctionsToOnline(state).catch(() => {});
       toast(`You are winning ${a.itemName}!`, 'success');
@@ -1665,6 +2056,27 @@ function openRoomModal() {
       <input type="checkbox" id="chk-excl" ${state.room.exclusiveAssets ? 'checked' : ''} style="width:18px;height:18px" />
     </div>
 
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
+      <div>
+        <label class="field-label" style="margin-top:0">Race Goal</label>
+        <select class="text-input" id="sel-goal" style="font-size:13px;padding:9px">
+          <option value="0" ${!state.room.goalAmount ? 'selected' : ''}>Endless</option>
+          <option value="1000000" ${state.room.goalAmount === 1000000 ? 'selected' : ''}>First to $1M</option>
+          <option value="100000000" ${state.room.goalAmount === 100000000 ? 'selected' : ''}>First to $100M</option>
+          <option value="1000000000" ${state.room.goalAmount === 1000000000 ? 'selected' : ''}>First to $1B</option>
+          <option value="10000000000" ${state.room.goalAmount === 10000000000 ? 'selected' : ''}>First to $10B</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label" style="margin-top:0">Timer</label>
+        <select class="text-input" id="sel-timer" style="font-size:13px;padding:9px">
+          <option value="0">No limit</option>
+          <option value="30">30 minutes</option>
+          <option value="120">2 hours</option>
+        </select>
+      </div>
+    </div>
+
     <button class="btn btn-primary btn-sm btn-full" id="btn-save-profile" type="button">Save Name & Settings</button>
 
     <div class="divider"></div>
@@ -1682,8 +2094,12 @@ function openRoomModal() {
 
     ${inviteLink ? `
       <div class="info-box" style="margin-top:10px;background:var(--green-soft)">
-        <div style="font-weight:800;font-size:12px">Active Room: ${state.room.code}</div>
-        <div style="font-size:11px;word-break:break-all;margin-top:4px">${inviteLink}</div>
+        <div style="font-weight:800;font-size:13px">Active Room: ${state.room.code}</div>
+        <div style="font-size:11px;word-break:break-all;margin:4px 0 8px">${inviteLink}</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <button class="btn btn-primary btn-sm" id="btn-copy-link" type="button">Copy Invite Link</button>
+          <button class="btn btn-soft btn-sm" id="btn-copy-code" type="button">Copy Code</button>
+        </div>
       </div>
     ` : ''}
 
@@ -1695,16 +2111,28 @@ function openRoomModal() {
     const nm = $('#inp-player-name').value.trim();
     if (nm) state.player.name = nm;
     state.room.exclusiveAssets = $('#chk-excl').checked;
+    state.room.goalAmount = Number($('#sel-goal').value) || 0;
     saveLocalState(state);
     updateTopBar();
     toast('Settings saved!', 'success');
     render();
   };
+  const cl = $('#btn-copy-link');
+  if (cl) cl.onclick = () => copyText(inviteLink, 'Invite link copied!');
+  const cc = $('#btn-copy-code');
+  if (cc) cc.onclick = () => copyText(state.room.code, `Copied ${state.room.code}!`);
   $('#btn-join-room-toggle').onclick = () => $('#join-room-box').classList.toggle('hidden');
   $('#btn-create-room').onclick = async () => {
     try {
       const code = generateRoomCode();
-      await createOnlineRoom(code, state.room);
+      const goalAmount = Number($('#sel-goal').value) || 0;
+      const timerMinutes = Number($('#sel-timer').value) || 0;
+      state.room.goalAmount = goalAmount;
+      state.room.timerEndsAt = timerMinutes ? Date.now() + timerMinutes * 60000 : 0;
+      state.room.winnerId = null;
+      state.room.winnerName = null;
+      state.room.trophies = {};
+      await createOnlineRoom(code, { ...state.room, timerMinutes });
       state.room.code = code;
       state.room.online = true;
       await pushPlayerToOnline(state);
@@ -1726,6 +2154,13 @@ function openRoomModal() {
       state.room.code = code;
       state.room.online = true;
       state.room.remotePlayers = data.players || {};
+      if (data.meta) {
+        state.room.goalAmount = data.meta.goalAmount || 0;
+        state.room.timerEndsAt = data.meta.timerEndsAt || 0;
+        state.room.winnerId = data.meta.winnerId || null;
+        state.room.winnerName = data.meta.winnerName || null;
+      }
+      if (data.trophies) state.room.trophies = data.trophies;
       if (data.market) state.market = { ...state.market, ...data.market };
       if (Array.isArray(data.auctions)) state.auctions = data.auctions;
       await pushPlayerToOnline(state);
@@ -1798,21 +2233,54 @@ setInterval(() => {
   }
 }, 4000);
 
-// Online sync loop every 6 seconds when connected
+// Online sync loop every 5 seconds when connected
 setInterval(async () => {
+  settleExpiredAuctions();
+  checkTrophiesAndRace();
   if (!state.room.online || !getFirebaseUrl()) return;
   try {
     await pushPlayerToOnline(state);
     const remote = await fetchRoomOnline(state.room.code);
     if (remote?.players) state.room.remotePlayers = remote.players;
+    if (remote?.meta) {
+      state.room.goalAmount = remote.meta.goalAmount || 0;
+      state.room.timerEndsAt = remote.meta.timerEndsAt || 0;
+      if (remote.meta.winnerName && !state.room.winnerName) {
+        state.room.winnerId = remote.meta.winnerId;
+        state.room.winnerName = remote.meta.winnerName;
+        toast(`🏆 ${remote.meta.winnerName} won the race!`, 'success');
+      }
+    }
+    if (remote?.trophies) state.room.trophies = remote.trophies;
+    if (remote?.feed) {
+      const items = Object.values(remote.feed).sort((a, b) => (b.at || 0) - (a.at || 0)).map(x => x.text);
+      if (items.length) state.feed = items.slice(0, 20);
+    }
     if (remote?.market && remote.market.updatedAt > (state.market.updatedAt || 0)) {
       state.market = { ...state.market, ...remote.market };
     }
     if (Array.isArray(remote?.auctions)) state.auctions = remote.auctions;
+    await processOnlineInbox();
+    updateTopBar();
   } catch {
     // stay quiet on transient network drops
   }
-}, 6000);
+}, 5000);
+
+// Auto-reconnect on boot if previously in an online room
+if (state.room.online && state.room.code && state.room.code !== 'LOCAL' && getFirebaseUrl()) {
+  fetchRoomOnline(state.room.code).then(remote => {
+    if (remote) {
+      state.room.remotePlayers = remote.players || {};
+      if (remote.market) state.market = { ...state.market, ...remote.market };
+      if (remote.trophies) state.room.trophies = remote.trophies;
+      if (Array.isArray(remote.auctions)) state.auctions = remote.auctions;
+      pushPlayerToOnline(state).catch(() => {});
+      processOnlineInbox();
+      updateTopBar();
+    }
+  }).catch(() => {});
+}
 
 // ======================== BOOT ========================
 document.querySelectorAll('.nav-item').forEach(btn => {

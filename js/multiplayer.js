@@ -1,5 +1,5 @@
-import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js?v=2';
-import { uid, getTotals, fmtCompact } from './engine.js?v=2';
+import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js?v=3';
+import { uid, getTotals, fmtCompact } from './engine.js?v=3';
 
 const MP_CONFIG_KEY = 'empire_online_fb_url';
 export const DEFAULT_FIREBASE_URL = 'https://business-empire001-default-rtdb.asia-southeast1.firebasedatabase.app';
@@ -170,15 +170,61 @@ export async function fetchRoomOnline(roomCode) {
   return fbRequest(`rooms/${roomCode}`, 'GET');
 }
 
+export async function sendInboxMessageOnline(roomCode, targetPlayerId, msg) {
+  if (!getFirebaseUrl() || !roomCode || !targetPlayerId) return false;
+  await fbRequest(`rooms/${roomCode}/inbox/${targetPlayerId}/${msg.id}`, 'PUT', msg);
+  return true;
+}
+
+export async function fetchInboxOnline(roomCode, playerId) {
+  if (!getFirebaseUrl() || !roomCode || !playerId) return null;
+  return fbRequest(`rooms/${roomCode}/inbox/${playerId}`, 'GET');
+}
+
+export async function deleteInboxMessageOnline(roomCode, playerId, msgId) {
+  if (!getFirebaseUrl() || !roomCode || !playerId || !msgId) return false;
+  await fbRequest(`rooms/${roomCode}/inbox/${playerId}/${msgId}`, 'DELETE');
+  return true;
+}
+
+export async function pushTrophyOnline(roomCode, trophyKey, data) {
+  if (!getFirebaseUrl() || !roomCode || !trophyKey) return false;
+  // Check if already claimed first so first-to-unlock wins cleanly
+  const existing = await fbRequest(`rooms/${roomCode}/trophies/${trophyKey}`, 'GET');
+  if (existing && existing.playerId) return existing;
+  await fbRequest(`rooms/${roomCode}/trophies/${trophyKey}`, 'PUT', data);
+  return data;
+}
+
+export async function pushFeedOnline(roomCode, text) {
+  if (!getFirebaseUrl() || !roomCode || !text) return false;
+  const id = uid('fd');
+  await fbRequest(`rooms/${roomCode}/feed/${id}`, 'PUT', { id, text, at: Date.now() });
+  return true;
+}
+
 export async function createOnlineRoom(roomCode, settings) {
   if (!getFirebaseUrl()) throw new Error('Firebase URL not configured');
   await fbRequest(`rooms/${roomCode}/meta`, 'PUT', {
     code: roomCode,
-    startCash: settings.startCash,
-    goalAmount: settings.goalAmount,
-    exclusiveAssets: settings.exclusiveAssets,
+    startCash: settings.startCash || 345,
+    goalAmount: settings.goalAmount || 0,
+    timerEndsAt: settings.timerMinutes ? Date.now() + settings.timerMinutes * 60000 : 0,
+    exclusiveAssets: settings.exclusiveAssets !== false,
+    winnerId: null,
+    winnerName: null,
     createdAt: Date.now()
   });
+}
+
+export async function setRoomWinnerOnline(roomCode, playerId, playerName) {
+  if (!getFirebaseUrl() || !roomCode) return false;
+  await fbRequest(`rooms/${roomCode}/meta`, 'PATCH', {
+    winnerId: playerId,
+    winnerName: playerName,
+    wonAt: Date.now()
+  });
+  return true;
 }
 
 export function buildLeaderboard(state) {
