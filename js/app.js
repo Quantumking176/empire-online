@@ -11,7 +11,7 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js?v=4';
+} from './data.js?v=5';
 import {
   fmtMoney,
   fmtCompact,
@@ -31,7 +31,7 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js?v=4';
+} from './engine.js?v=5';
 import {
   getFirebaseUrl,
   setFirebaseUrl,
@@ -52,20 +52,20 @@ import {
   createOnlineRoom,
   setRoomWinnerOnline,
   buildLeaderboard
-} from './multiplayer.js?v=4';
+} from './multiplayer.js?v=5';
 
 // ======================== STATE ========================
 let state = loadLocalState();
 if (!state || !state.player || !state.market) {
   const m = createInitialMarket();
   state = {
-    player: createInitialPlayer('You', 345),
+    player: createInitialPlayer('You', 0),
     market: m,
     auctions: createInitialAuctions(m),
     room: {
       code: 'LOCAL',
       online: false,
-      startCash: 345,
+      startCash: 0,
       goalAmount: 0,
       exclusiveAssets: true,
       botsEnabled: false,
@@ -1214,7 +1214,7 @@ function renderProfile() {
     $('#confirm-reset').onclick = () => {
       const m = createInitialMarket();
       state = {
-        player: createInitialPlayer(state.player.name, 345),
+        player: createInitialPlayer(state.player.name, 0),
         market: m,
         auctions: createInitialAuctions(m),
         room: { ...state.room, botsEnabled: false, bots: [], remotePlayers: {} },

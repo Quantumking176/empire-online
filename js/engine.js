@@ -8,7 +8,7 @@ import {
   ISLANDS,
   ALL_COLLECTION_ITEMS,
   INSIGNIAS
-} from './data.js?v=4';
+} from './data.js?v=5';
 
 const SAVE_KEY = 'empire_online_save_v1';
 
@@ -44,7 +44,7 @@ export function uid(prefix = 'id') {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
-export function createInitialPlayer(name = 'You', startCash = 345) {
+export function createInitialPlayer(name = 'You', startCash = 0) {
   return {
     id: uid('p'),
     name,

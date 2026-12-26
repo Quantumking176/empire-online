@@ -1,5 +1,5 @@
-import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js?v=4';
-import { uid, getTotals, fmtCompact } from './engine.js?v=4';
+import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js?v=5';
+import { uid, getTotals, fmtCompact } from './engine.js?v=5';
 
 const MP_CONFIG_KEY = 'empire_online_fb_url';
 export const DEFAULT_FIREBASE_URL = 'https://business-empire001-default-rtdb.asia-southeast1.firebasedatabase.app';
@@ -213,7 +213,7 @@ export async function createOnlineRoom(roomCode, settings) {
   if (!getFirebaseUrl()) throw new Error('Firebase URL not configured');
   await fbRequest(`rooms/${roomCode}/meta`, 'PUT', {
     code: roomCode,
-    startCash: settings.startCash || 345,
+    startCash: settings.startCash ?? 0,
     goalAmount: settings.goalAmount || 0,
     timerEndsAt: settings.timerMinutes ? Date.now() + settings.timerMinutes * 60000 : 0,
     exclusiveAssets: settings.exclusiveAssets !== false,
