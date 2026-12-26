@@ -1,4 +1,4 @@
 {
-  "version": "9",
-  "notes": "Fixed Google Sign-In for mobile Chrome and added in-game Update Checker."
+  "version": "10",
+  "notes": "Switched Google Sign-In to direct mobile-friendly redirect (no popup white screen)."
 }

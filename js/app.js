@@ -11,7 +11,7 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js?v=9';
+} from './data.js?v=10';
 import {
   fmtMoney,
   fmtCompact,
@@ -31,7 +31,7 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js?v=9';
+} from './engine.js?v=10';
 import {
   getFirebaseUrl,
   setFirebaseUrl,
@@ -52,20 +52,21 @@ import {
   createOnlineRoom,
   setRoomWinnerOnline,
   buildLeaderboard
-} from './multiplayer.js?v=9';
+} from './multiplayer.js?v=10';
 import {
   getFirebaseApiKey,
   setFirebaseApiKey,
   getAuthSession,
   signUpWithEmail,
   signInWithEmail,
-  renderGoogleSignInButton,
+  startGoogleRedirectLogin,
+  handleGoogleRedirectCallback,
   signOutAccount,
   saveCloudProgress,
   loadCloudProgress
-} from './auth.js?v=9';
+} from './auth.js?v=10';
 
-const APP_VERSION = '9';
+const APP_VERSION = '10';
 
 // ======================== STATE ========================
 let state = loadLocalState();
@@ -1167,9 +1168,9 @@ function openAccountModal() {
         </div>
       ` : ''}
 
-      <div id="google-btn-wrap" style="display:flex;justify-content:center;min-height:44px;margin-bottom:10px">
-        <span style="font-size:12px;color:var(--text-muted)">Loading Google Sign-In...</span>
-      </div>
+      <button class="btn btn-primary btn-full" id="btn-google-signin" ${apiKey ? '' : 'disabled'} type="button" style="margin-bottom:10px;background:#fff;color:#1c2430;border:1.5px solid #d5dce4">
+        <span style="font-weight:900;color:#4285f4;margin-right:6px">G</span> Sign in with Google
+      </button>
 
       <div class="divider"></div>
       <div style="font-weight:800;font-size:13px;margin-bottom:6px">Or Email & Password (Best for APK)</div>
@@ -1195,28 +1196,11 @@ function openAccountModal() {
       openAccountModal();
     };
   }
-  const gWrap = $('#google-btn-wrap');
-  if (gWrap && apiKey) {
-    renderGoogleSignInButton(
-      gWrap,
-      async s => {
-        state.player.name = s.displayName || state.player.name;
-        const cloud = await loadCloudProgress(s).catch(() => null);
-        if (cloud?.player) {
-          state.player = { ...state.player, ...cloud.player };
-          toast('Loaded your cloud save!', 'success');
-        } else {
-          await saveCloudProgress(s, state.player);
-          toast(`Signed in as ${s.displayName}!`, 'success');
-        }
-        saveLocalState(state);
-        render();
-        openAccountModal();
-      },
-      err => {
-        gWrap.innerHTML = `<div style="font-size:11px;color:var(--text-muted);text-align:center">Google Sign-In unavailable here (${err.message}). Use Email below.</div>`;
-      }
-    );
+  const gBtn = $('#btn-google-signin');
+  if (gBtn) {
+    gBtn.onclick = () => {
+      startGoogleRedirectLogin();
+    };
   }
   const inBtn = $('#btn-email-signin');
   if (inBtn) {
@@ -2769,9 +2753,25 @@ const itemsTopBtn = $('#btn-items-top');
 if (itemsTopBtn) itemsTopBtn.onclick = () => setTab('items');
 
 render();
+handleGoogleRedirectCallback().then(async s => {
+  if (!s) return;
+  state.player.name = s.displayName || state.player.name;
+  const cloud = await loadCloudProgress(s).catch(() => null);
+  if (cloud?.player) {
+    state.player = { ...state.player, ...cloud.player };
+    toast(`Welcome back, ${s.displayName}! Cloud save loaded.`, 'success');
+  } else {
+    await saveCloudProgress(s, state.player).catch(() => {});
+    toast(`Signed in as ${s.displayName}!`, 'success');
+  }
+  saveLocalState(state);
+  render();
+}).catch(err => {
+  toast(`Google sign-in failed: ${err.message}`, 'error');
+});
 if (inviteRoom) {
   openRoomModal();
-} else if (!getAuthSession() && !localStorage.getItem('business_empire_seen_welcome')) {
+} else if (!getAuthSession() && !window.location.hash.includes('id_token=') && !localStorage.getItem('business_empire_seen_welcome')) {
   localStorage.setItem('business_empire_seen_welcome', '1');
   openAccountModal();
 }
