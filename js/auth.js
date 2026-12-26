@@ -1,5 +1,5 @@
 // Cloud Save & Account Module (Firebase Auth + Realtime Database)
-import { DEFAULT_FIREBASE_URL } from './multiplayer.js?v=7';
+import { DEFAULT_FIREBASE_URL } from './multiplayer.js?v=8';
 
 const AUTH_CFG_KEY = 'business_empire_fb_apikey';
 const AUTH_SESSION_KEY = 'business_empire_auth_session';
@@ -127,10 +127,39 @@ export function signOutAccount() {
   saveAuthSession(null);
 }
 
+export async function ensureFreshToken(session) {
+  if (!session?.refreshToken) return session;
+  // Refresh if token is older than 50 minutes (Firebase tokens expire at 60m)
+  const ageMs = Date.now() - (session.tokenRefreshedAt || 0);
+  if (session.idToken && ageMs < 50 * 60 * 1000) return session;
+  const apiKey = getFirebaseApiKey();
+  if (!apiKey) return session;
+  try {
+    const res = await fetch(`https://securetoken.googleapis.com/v1/token?key=${apiKey}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(session.refreshToken)}`
+    });
+    if (!res.ok) return session;
+    const data = await res.json();
+    const updated = {
+      ...session,
+      idToken: data.id_token,
+      refreshToken: data.refresh_token || session.refreshToken,
+      tokenRefreshedAt: Date.now()
+    };
+    saveAuthSession(updated);
+    return updated;
+  } catch {
+    return session;
+  }
+}
+
 export async function saveCloudProgress(session, playerState) {
   if (!session?.uid) throw new Error('Not signed in');
-  const authParam = session.idToken ? `?auth=${encodeURIComponent(session.idToken)}` : '';
-  const url = `${DEFAULT_FIREBASE_URL}/users/${session.uid}/save.json${authParam}`;
+  const fresh = await ensureFreshToken(session);
+  const authParam = fresh.idToken ? `?auth=${encodeURIComponent(fresh.idToken)}` : '';
+  const url = `${DEFAULT_FIREBASE_URL}/users/${fresh.uid}/save.json${authParam}`;
   const res = await fetch(url, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -145,8 +174,9 @@ export async function saveCloudProgress(session, playerState) {
 
 export async function loadCloudProgress(session) {
   if (!session?.uid) throw new Error('Not signed in');
-  const authParam = session.idToken ? `?auth=${encodeURIComponent(session.idToken)}` : '';
-  const url = `${DEFAULT_FIREBASE_URL}/users/${session.uid}/save.json${authParam}`;
+  const fresh = await ensureFreshToken(session);
+  const authParam = fresh.idToken ? `?auth=${encodeURIComponent(fresh.idToken)}` : '';
+  const url = `${DEFAULT_FIREBASE_URL}/users/${fresh.uid}/save.json${authParam}`;
   const res = await fetch(url, { method: 'GET' });
   if (!res.ok) throw new Error(`Cloud load failed (${res.status})`);
   return res.json();

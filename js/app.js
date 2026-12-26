@@ -11,7 +11,7 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js?v=7';
+} from './data.js?v=8';
 import {
   fmtMoney,
   fmtCompact,
@@ -31,7 +31,7 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js?v=7';
+} from './engine.js?v=8';
 import {
   getFirebaseUrl,
   setFirebaseUrl,
@@ -52,7 +52,7 @@ import {
   createOnlineRoom,
   setRoomWinnerOnline,
   buildLeaderboard
-} from './multiplayer.js?v=7';
+} from './multiplayer.js?v=8';
 import {
   getFirebaseApiKey,
   setFirebaseApiKey,
@@ -63,7 +63,7 @@ import {
   signOutAccount,
   saveCloudProgress,
   loadCloudProgress
-} from './auth.js?v=7';
+} from './auth.js?v=8';
 
 // ======================== STATE ========================
 let state = loadLocalState();
@@ -2730,4 +2730,7 @@ if (itemsTopBtn) itemsTopBtn.onclick = () => setTab('items');
 render();
 if (inviteRoom) {
   openRoomModal();
+} else if (!getAuthSession() && !localStorage.getItem('business_empire_seen_welcome')) {
+  localStorage.setItem('business_empire_seen_welcome', '1');
+  openAccountModal();
 }
