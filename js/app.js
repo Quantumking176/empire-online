@@ -11,7 +11,7 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js?v=8';
+} from './data.js?v=9';
 import {
   fmtMoney,
   fmtCompact,
@@ -31,7 +31,7 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js?v=8';
+} from './engine.js?v=9';
 import {
   getFirebaseUrl,
   setFirebaseUrl,
@@ -52,18 +52,20 @@ import {
   createOnlineRoom,
   setRoomWinnerOnline,
   buildLeaderboard
-} from './multiplayer.js?v=8';
+} from './multiplayer.js?v=9';
 import {
   getFirebaseApiKey,
   setFirebaseApiKey,
   getAuthSession,
   signUpWithEmail,
   signInWithEmail,
-  signInWithGoogle,
+  renderGoogleSignInButton,
   signOutAccount,
   saveCloudProgress,
   loadCloudProgress
-} from './auth.js?v=8';
+} from './auth.js?v=9';
+
+const APP_VERSION = '9';
 
 // ======================== STATE ========================
 let state = loadLocalState();
@@ -1165,9 +1167,9 @@ function openAccountModal() {
         </div>
       ` : ''}
 
-      <button class="btn btn-primary btn-full" id="btn-google-signin" ${apiKey ? '' : 'disabled'} type="button" style="margin-bottom:10px">
-        G &nbsp;Sign in with Google
-      </button>
+      <div id="google-btn-wrap" style="display:flex;justify-content:center;min-height:44px;margin-bottom:10px">
+        <span style="font-size:12px;color:var(--text-muted)">Loading Google Sign-In...</span>
+      </div>
 
       <div class="divider"></div>
       <div style="font-weight:800;font-size:13px;margin-bottom:6px">Or Email & Password (Best for APK)</div>
@@ -1193,11 +1195,11 @@ function openAccountModal() {
       openAccountModal();
     };
   }
-  const gBtn = $('#btn-google-signin');
-  if (gBtn) {
-    gBtn.onclick = async () => {
-      try {
-        const s = await signInWithGoogle();
+  const gWrap = $('#google-btn-wrap');
+  if (gWrap && apiKey) {
+    renderGoogleSignInButton(
+      gWrap,
+      async s => {
         state.player.name = s.displayName || state.player.name;
         const cloud = await loadCloudProgress(s).catch(() => null);
         if (cloud?.player) {
@@ -1210,10 +1212,11 @@ function openAccountModal() {
         saveLocalState(state);
         render();
         openAccountModal();
-      } catch (e) {
-        toast(`Google sign-in: ${e.message} (use Email in APK)`, 'error');
+      },
+      err => {
+        gWrap.innerHTML = `<div style="font-size:11px;color:var(--text-muted);text-align:center">Google Sign-In unavailable here (${err.message}). Use Email below.</div>`;
       }
-    };
+    );
   }
   const inBtn = $('#btn-email-signin');
   if (inBtn) {
@@ -1364,6 +1367,7 @@ function renderProfile() {
         <div class="stats-line mono"><span>On crypto trading</span><span>${fmtMoney(p.stats.earnedCrypto)}</span></div>
       </div>
 
+      <button class="btn btn-secondary btn-full" id="btn-check-updates" style="margin-bottom:10px" type="button">Check for Updates (v${APP_VERSION})</button>
       <button class="btn btn-danger btn-full" id="btn-reset-save" type="button">Reset Local Progress</button>
     </div>
   `;
@@ -1371,6 +1375,7 @@ function renderProfile() {
   $('#btn-edit-profile').onclick = openRoomModal;
   $('#btn-open-account').onclick = openAccountModal;
   $('#btn-open-forbs').onclick = openForbsModal;
+  $('#btn-check-updates').onclick = () => checkForUpdates(true);
   $('#btn-reset-save').onclick = () => {
     openModal(`
       <h3 class="modal-title">Reset Progress?</h3>
@@ -2711,6 +2716,42 @@ if (state.room.online && state.room.code && state.room.code !== 'LOCAL' && getFi
     }
   }).catch(() => {});
 }
+
+// ======================== IN-GAME UPDATE CHECKER ========================
+let updatePromptedFor = null;
+async function checkForUpdates(manual = false) {
+  try {
+    const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error('Check failed');
+    const data = await res.json();
+    if (data?.version && String(data.version) !== APP_VERSION) {
+      if (!manual && updatePromptedFor === data.version) return;
+      updatePromptedFor = data.version;
+      openModal(`
+        <h3 class="modal-title">🚀 Update Available (v${data.version})</h3>
+        <p class="modal-sub">A new version of Business Empire is ready! Your progress & login stay safe.</p>
+        ${data.notes ? `<div class="info-box">${data.notes}</div>` : ''}
+        <div class="btn-row" style="margin-bottom:0">
+          <button class="btn btn-primary" id="btn-apply-update" type="button">Update Now</button>
+          <button class="btn btn-soft" id="btn-later-update" type="button">Later</button>
+        </div>
+      `);
+      $('#btn-later-update').onclick = closeModal;
+      $('#btn-apply-update').onclick = () => {
+        saveLocalState(state);
+        const url = `${window.location.pathname}?v=${encodeURIComponent(data.version)}&t=${Date.now()}${window.location.hash || ''}`;
+        window.location.replace(url);
+      };
+    } else if (manual) {
+      toast(`You are on the latest version (v${APP_VERSION})!`, 'success');
+    }
+  } catch {
+    if (manual) toast('Could not check for updates right now.', 'error');
+  }
+}
+
+setTimeout(() => checkForUpdates(false), 2500);
+setInterval(() => checkForUpdates(false), 180000);
 
 // Auto-save to Firebase Cloud every 15 seconds if signed in
 setInterval(() => {

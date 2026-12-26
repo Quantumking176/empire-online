@@ -1,14 +1,13 @@
 // Cloud Save & Account Module (Firebase Auth + Realtime Database)
-import { DEFAULT_FIREBASE_URL } from './multiplayer.js?v=8';
+import { DEFAULT_FIREBASE_URL } from './multiplayer.js?v=9';
 
 const AUTH_CFG_KEY = 'business_empire_fb_apikey';
 const AUTH_SESSION_KEY = 'business_empire_auth_session';
 
-// Paste your Firebase Web API Key here (from Firebase Console → Project Settings → General)
-// once enabled, everyone gets login automatically without pasting anything.
 export const DEFAULT_FIREBASE_API_KEY = 'AIzaSyDMxiJNBeQvc06NYW8_MwLCxaLQqWne2PA';
 export const DEFAULT_AUTH_DOMAIN = 'business-empire001.firebaseapp.com';
 export const DEFAULT_APP_ID = '1:617748478498:web:6dce8dabe3f906c31a287b';
+export const GOOGLE_WEB_CLIENT_ID = '617748478498-gaj03a43qm5jtnvmfhporv821lq496ap.apps.googleusercontent.com';
 
 export function getFirebaseApiKey() {
   try {
@@ -90,37 +89,78 @@ export async function signInWithEmail(email, password) {
   return session;
 }
 
-export async function signInWithGoogle() {
+let gsiLoadPromise = null;
+export function loadGoogleIdentityScript() {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  if (gsiLoadPromise) return gsiLoadPromise;
+  gsiLoadPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.defer = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error('Failed to load Google Sign-In script'));
+    document.head.appendChild(s);
+  });
+  return gsiLoadPromise;
+}
+
+export async function exchangeGoogleIdToken(googleIdToken) {
   const apiKey = getFirebaseApiKey();
   if (!apiKey) throw new Error('Firebase Web API Key not set yet.');
-  const [{ initializeApp, getApps }, { getAuth, GoogleAuthProvider, signInWithPopup }] = await Promise.all([
-    import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js'),
-    import('https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js')
-  ]);
-  const app = getApps().length
-    ? getApps()[0]
-    : initializeApp({
-        apiKey,
-        authDomain: DEFAULT_AUTH_DOMAIN,
-        databaseURL: DEFAULT_FIREBASE_URL,
-        projectId: 'business-empire001',
-        appId: DEFAULT_APP_ID
-      });
-  const auth = getAuth(app);
-  const provider = new GoogleAuthProvider();
-  const result = await signInWithPopup(auth, provider);
-  const user = result.user;
-  const idToken = await user.getIdToken();
+  const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${apiKey}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      postBody: `id_token=${encodeURIComponent(googleIdToken)}&providerId=google.com`,
+      requestUri: window.location.origin,
+      returnIdpCredential: true,
+      returnSecureToken: true
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error?.message || 'Google sign-in failed');
   const session = {
-    uid: user.uid,
-    email: user.email || '',
-    displayName: user.displayName || (user.email ? user.email.split('@')[0] : 'Player'),
-    photoURL: user.photoURL || '',
-    idToken,
+    uid: data.localId,
+    email: data.email || '',
+    displayName: data.displayName || data.fullName || (data.email ? data.email.split('@')[0] : 'Player'),
+    photoURL: data.photoUrl || '',
+    idToken: data.idToken,
+    refreshToken: data.refreshToken,
+    tokenRefreshedAt: Date.now(),
     provider: 'google'
   };
   saveAuthSession(session);
   return session;
+}
+
+export async function renderGoogleSignInButton(containerEl, onSuccess, onError) {
+  try {
+    await loadGoogleIdentityScript();
+    if (!window.google?.accounts?.id) throw new Error('Google Identity unavailable');
+    window.google.accounts.id.initialize({
+      client_id: GOOGLE_WEB_CLIENT_ID,
+      callback: async resp => {
+        try {
+          if (!resp?.credential) throw new Error('No credential returned');
+          const session = await exchangeGoogleIdToken(resp.credential);
+          onSuccess(session);
+        } catch (err) {
+          onError(err);
+        }
+      }
+    });
+    containerEl.innerHTML = '';
+    window.google.accounts.id.renderButton(containerEl, {
+      theme: 'outline',
+      size: 'large',
+      width: Math.min(340, containerEl.clientWidth || 300),
+      text: 'signin_with',
+      shape: 'pill'
+    });
+  } catch (err) {
+    onError(err);
+  }
 }
 
 export function signOutAccount() {

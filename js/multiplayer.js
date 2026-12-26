@@ -1,5 +1,5 @@
-import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js?v=8';
-import { uid, getTotals, fmtCompact } from './engine.js?v=8';
+import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js?v=9';
+import { uid, getTotals, fmtCompact } from './engine.js?v=9';
 
 const MP_CONFIG_KEY = 'empire_online_fb_url';
 export const DEFAULT_FIREBASE_URL = 'https://business-empire001-default-rtdb.asia-southeast1.firebasedatabase.app';
