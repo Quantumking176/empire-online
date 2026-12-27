@@ -90,8 +90,14 @@ jobs:
                   if (data != null && "businessempire".equals(data.getScheme()) && "auth".equals(data.getHost())) {
                       String token = data.getQueryParameter("id_token");
                       if (token != null && !token.isEmpty() && this.bridge != null && this.bridge.getWebView() != null) {
-                          final String url = "https://quantumking176.github.io/empire-online/#id_token=" + Uri.encode(token);
-                          this.bridge.getWebView().post(() -> this.bridge.getWebView().loadUrl(url));
+                          final String safeToken = token.replace("\\", "\\\\").replace("'", "\\'");
+                          final String reloadUrl = "https://quantumking176.github.io/empire-online/?auth=" + System.currentTimeMillis() + "#id_token=" + Uri.encode(token);
+                          this.bridge.getWebView().post(() -> {
+                              this.bridge.getWebView().evaluateJavascript(
+                                  "if (window.__onNativeGoogleToken) { window.__onNativeGoogleToken('" + safeToken + "'); } else { window.location.replace('" + reloadUrl + "'); }",
+                                  null
+                              );
+                          });
                       }
                   }
               }

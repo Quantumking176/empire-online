@@ -1,4 +1,4 @@
 {
-  "version": "11",
-  "notes": "Google Sign-In now bounces straight back into the Business Empire Android app!"
+  "version": "12",
+  "notes": "Fixed Android APK receiving the Google login token (handles both running & cold-start app)."
 }

@@ -1,5 +1,5 @@
 // Cloud Save & Account Module (Firebase Auth + Realtime Database)
-import { DEFAULT_FIREBASE_URL } from './multiplayer.js?v=11';
+import { DEFAULT_FIREBASE_URL } from './multiplayer.js?v=12';
 
 const AUTH_CFG_KEY = 'business_empire_fb_apikey';
 const AUTH_SESSION_KEY = 'business_empire_auth_session';

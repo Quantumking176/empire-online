@@ -11,7 +11,7 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js?v=11';
+} from './data.js?v=12';
 import {
   fmtMoney,
   fmtCompact,
@@ -31,7 +31,7 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js?v=11';
+} from './engine.js?v=12';
 import {
   getFirebaseUrl,
   setFirebaseUrl,
@@ -52,7 +52,7 @@ import {
   createOnlineRoom,
   setRoomWinnerOnline,
   buildLeaderboard
-} from './multiplayer.js?v=11';
+} from './multiplayer.js?v=12';
 import {
   getFirebaseApiKey,
   setFirebaseApiKey,
@@ -61,12 +61,13 @@ import {
   signInWithEmail,
   startGoogleRedirectLogin,
   handleGoogleRedirectCallback,
+  exchangeGoogleIdToken,
   signOutAccount,
   saveCloudProgress,
   loadCloudProgress
-} from './auth.js?v=11';
+} from './auth.js?v=12';
 
-const APP_VERSION = '11';
+const APP_VERSION = '12';
 
 // ======================== STATE ========================
 let state = loadLocalState();
@@ -2752,8 +2753,7 @@ $('#btn-room-modal').onclick = () => { ui.mpSub = 'room'; setTab('multiplayer');
 const itemsTopBtn = $('#btn-items-top');
 if (itemsTopBtn) itemsTopBtn.onclick = () => setTab('items');
 
-render();
-handleGoogleRedirectCallback().then(async s => {
+async function completeGoogleSession(s) {
   if (!s) return;
   if (s.redirectToApkUrl) {
     openModal(`
@@ -2774,8 +2774,32 @@ handleGoogleRedirectCallback().then(async s => {
     toast(`Signed in as ${s.displayName}!`, 'success');
   }
   saveLocalState(state);
+  closeModal();
   render();
-}).catch(err => {
+}
+
+// Native APK bridge: receives Google id_token directly from MainActivity.java
+window.__onNativeGoogleToken = async token => {
+  if (!token) return;
+  toast('Completing Google sign-in...');
+  try {
+    const s = await exchangeGoogleIdToken(token);
+    await completeGoogleSession(s);
+  } catch (err) {
+    toast(`Google sign-in failed: ${err.message}`, 'error');
+  }
+};
+
+window.addEventListener('hashchange', () => {
+  if (window.location.hash.includes('id_token=')) {
+    handleGoogleRedirectCallback().then(completeGoogleSession).catch(err => {
+      toast(`Google sign-in failed: ${err.message}`, 'error');
+    });
+  }
+});
+
+render();
+handleGoogleRedirectCallback().then(completeGoogleSession).catch(err => {
   toast(`Google sign-in failed: ${err.message}`, 'error');
 });
 if (inviteRoom) {
