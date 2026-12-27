@@ -8,7 +8,7 @@ import {
   ISLANDS,
   ALL_COLLECTION_ITEMS,
   INSIGNIAS
-} from './data.js?v=10';
+} from './data.js?v=11';
 
 const SAVE_KEY = 'empire_online_save_v1';
 

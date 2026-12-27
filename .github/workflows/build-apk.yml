@@ -40,7 +40,7 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Mark Android app as a Game
+      - name: Mark Android app as a Game & add deep link for Google login
         run: |
           python3 - <<'EOF'
           p = 'android/app/src/main/AndroidManifest.xml'
@@ -48,10 +48,55 @@ jobs:
               txt = f.read()
           if 'android:appCategory="game"' not in txt:
               txt = txt.replace('<application', '<application\n        android:appCategory="game"\n        android:isGame="true"', 1)
+          deep_link = '''            <intent-filter>
+                  <action android:name="android.intent.action.VIEW" />
+                  <category android:name="android.intent.category.DEFAULT" />
+                  <category android:name="android.intent.category.BROWSABLE" />
+                  <data android:scheme="businessempire" android:host="auth" />
+              </intent-filter>
+          </activity>'''
+          if 'android:scheme="businessempire"' not in txt:
+              txt = txt.replace('</activity>', deep_link, 1)
           with open(p, 'w', encoding='utf-8') as f:
               f.write(txt)
-          print('Updated AndroidManifest.xml with appCategory=game')
+          print('Updated AndroidManifest.xml with game category & businessempire://auth deep link')
           EOF
+
+          cat > android/app/src/main/java/com/quantumking/empireonline/MainActivity.java <<'JAVA'
+          package com.quantumking.empireonline;
+
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  handleAuthIntent(getIntent());
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  handleAuthIntent(intent);
+              }
+
+              private void handleAuthIntent(Intent intent) {
+                  if (intent == null) return;
+                  Uri data = intent.getData();
+                  if (data != null && "businessempire".equals(data.getScheme()) && "auth".equals(data.getHost())) {
+                      String token = data.getQueryParameter("id_token");
+                      if (token != null && !token.isEmpty() && this.bridge != null && this.bridge.getWebView() != null) {
+                          final String url = "https://quantumking176.github.io/empire-online/#id_token=" + Uri.encode(token);
+                          this.bridge.getWebView().post(() -> this.bridge.getWebView().loadUrl(url));
+                      }
+                  }
+              }
+          }
+          JAVA
 
       - name: Apply custom app icon to Android mipmaps
         run: |

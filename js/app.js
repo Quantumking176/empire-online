@@ -11,7 +11,7 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js?v=10';
+} from './data.js?v=11';
 import {
   fmtMoney,
   fmtCompact,
@@ -31,7 +31,7 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js?v=10';
+} from './engine.js?v=11';
 import {
   getFirebaseUrl,
   setFirebaseUrl,
@@ -52,7 +52,7 @@ import {
   createOnlineRoom,
   setRoomWinnerOnline,
   buildLeaderboard
-} from './multiplayer.js?v=10';
+} from './multiplayer.js?v=11';
 import {
   getFirebaseApiKey,
   setFirebaseApiKey,
@@ -64,9 +64,9 @@ import {
   signOutAccount,
   saveCloudProgress,
   loadCloudProgress
-} from './auth.js?v=10';
+} from './auth.js?v=11';
 
-const APP_VERSION = '10';
+const APP_VERSION = '11';
 
 // ======================== STATE ========================
 let state = loadLocalState();
@@ -2755,6 +2755,15 @@ if (itemsTopBtn) itemsTopBtn.onclick = () => setTab('items');
 render();
 handleGoogleRedirectCallback().then(async s => {
   if (!s) return;
+  if (s.redirectToApkUrl) {
+    openModal(`
+      <h3 class="modal-title">✅ Signed In!</h3>
+      <p class="modal-sub">Tap below to return to the <strong>Business Empire</strong> app and finish signing in.</p>
+      <a class="btn btn-primary btn-full" href="${s.redirectToApkUrl}" style="text-decoration:none">Open Business Empire App</a>
+    `);
+    window.location.href = s.redirectToApkUrl;
+    return;
+  }
   state.player.name = s.displayName || state.player.name;
   const cloud = await loadCloudProgress(s).catch(() => null);
   if (cloud?.player) {
