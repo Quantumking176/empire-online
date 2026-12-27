@@ -11,16 +11,17 @@ import {
   COLLECTIONS,
   MARKET_EVENTS,
   ALL_COLLECTION_ITEMS
-} from './data.js?v=12';
+} from './data.js?v=13';
 import {
   fmtMoney,
   fmtCompact,
   fmtInt,
   uid,
+  escapeHtml,
+  normalizePlayer,
   createInitialPlayer,
   createInitialMarket,
   getClickPayout,
-  getClickLevelTarget,
   getBizCat,
   getMergerDef,
   getBizIncomePerHour,
@@ -31,16 +32,16 @@ import {
   tickMarket,
   loadLocalState,
   saveLocalState
-} from './engine.js?v=12';
+} from './engine.js?v=13';
 import {
   getFirebaseUrl,
-  setFirebaseUrl,
   generateRoomCode,
-  createInitialBots,
   createInitialAuctions,
-  tickBots,
   pushPlayerToOnline,
   pushMarketToOnline,
+  claimOwnerOnline,
+  deleteOwnerOnline,
+  removePlayerFromOnline,
   pushAuctionsToOnline,
   sendInboxMessageOnline,
   fetchInboxOnline,
@@ -52,7 +53,7 @@ import {
   createOnlineRoom,
   setRoomWinnerOnline,
   buildLeaderboard
-} from './multiplayer.js?v=12';
+} from './multiplayer.js?v=13';
 import {
   getFirebaseApiKey,
   setFirebaseApiKey,
@@ -62,12 +63,13 @@ import {
   startGoogleRedirectLogin,
   handleGoogleRedirectCallback,
   exchangeGoogleIdToken,
+  consumeNativeGoogleToken,
   signOutAccount,
   saveCloudProgress,
   loadCloudProgress
-} from './auth.js?v=12';
+} from './auth.js?v=13';
 
-const APP_VERSION = '12';
+const APP_VERSION = '13';
 
 // ======================== STATE ========================
 let state = loadLocalState();
@@ -87,15 +89,27 @@ if (!state || !state.player || !state.market) {
       bots: [],
       remotePlayers: {}
     },
-    feed: ['Welcome to Empire Online! Tap the Room pill to create or join an online room with friends.']
+    feed: ['Welcome to Business Empire! Tap the Room pill to create or join an online room with friends.'],
+    chat: [],
+    inbox: []
   };
   saveLocalState(state);
 } else {
-  // Migrate older saves: disable bots & remove bot auctions
+  // Normalize & migrate older saves: disable bots, remove bot auctions, ensure required structures exist
+  state.player = normalizePlayer(state.player);
+  state.market.owners = state.market.owners || {};
+  state.room = state.room || { code: 'LOCAL', online: false, startCash: 0, goalAmount: 0, exclusiveAssets: true, remotePlayers: {} };
   state.room.botsEnabled = false;
   state.room.bots = [];
+  state.room.remotePlayers = state.room.remotePlayers || {};
+  state.room.trophies = state.room.trophies || {};
+  state.chat = Array.isArray(state.chat) ? state.chat : [];
+  state.inbox = Array.isArray(state.inbox) ? state.inbox : [];
+  state.feed = Array.isArray(state.feed) ? state.feed : ['Welcome to Business Empire!'];
   if (Array.isArray(state.auctions)) {
     state.auctions = state.auctions.filter(a => !String(a.sellerId || '').startsWith('bot_'));
+  } else {
+    state.auctions = createInitialAuctions(state.market);
   }
   saveLocalState(state);
 }
@@ -233,9 +247,25 @@ async function processOnlineInbox() {
         const bank = state.player.businesses.find(b => !b.isMerger && b.id === 'bank');
         if (bank) bank.vault = (bank.vault || 0) + Number(msg.amount || 0);
         toast(`🏦 ${msg.fromName} deposited ${fmtCompact(msg.amount)} in your bank!`, 'success');
+        addFeed(`🏦 ${msg.fromName} deposited ${fmtCompact(msg.amount)} in ${state.player.name}'s bank!`);
+        await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
+      } else if (msg.type === 'bank_withdraw_in') {
+        const bank = state.player.businesses.find(b => !b.isMerger && b.id === 'bank');
+        if (bank) bank.vault = Math.max(0, (bank.vault || 0) - Number(msg.amount || 0));
+        toast(`🏦 ${msg.fromName} withdrew ${fmtCompact(msg.amount)} from your bank.`);
         await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
       } else if (msg.type === 'bank_loan_in') {
         toast(`🏦 ${msg.fromName} borrowed ${fmtCompact(msg.amount)} from your bank!`);
+        addFeed(`🏦 ${msg.fromName} borrowed ${fmtCompact(msg.amount)} from ${state.player.name}'s bank!`);
+        await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
+      } else if (msg.type === 'bank_repay_in') {
+        const bank = state.player.businesses.find(b => !b.isMerger && b.id === 'bank');
+        if (bank) bank.vault = (bank.vault || 0) + Number(msg.interest || 0);
+        toast(`🏦 ${msg.fromName} repaid ${fmtCompact(msg.amount)} loan!`, 'success');
+        await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
+      } else if (msg.type === 'auction_refund') {
+        state.player.cash += Number(msg.amount || 0);
+        toast(`🔨 Outbid on ${msg.itemName}! Refunded ${fmtCompact(msg.amount)}.`);
         await deleteInboxMessageOnline(state.room.code, state.player.id, msgId);
       } else if (msg.type === 'auction_payout') {
         state.player.cash += Number(msg.amount || 0);
@@ -260,6 +290,7 @@ async function processOnlineInbox() {
       }
     }
     saveLocalState(state);
+    if (state.room.online) pushPlayerToOnline(state).catch(() => {});
     updateTopBar();
   } catch {
     // ignore transient network errors
@@ -277,15 +308,20 @@ function settleExpiredAuctions() {
     }
     changed = true;
     if (a.highestBidderId === state.player.id) {
-      if (state.player.cash >= a.currentBid) {
-        state.player.cash -= a.currentBid;
+      // Cash was already escrowed when placing the bid (except legacy bids)
+      const needsPay = !a.escrowed;
+      if (!needsPay || state.player.cash >= a.currentBid) {
+        if (needsPay) state.player.cash -= a.currentBid;
         if (a.itemType === 'collectible' && !state.player.collectibles.includes(a.itemId)) state.player.collectibles.push(a.itemId);
         if (a.itemType === 're' && !state.player.realEstate.includes(a.itemId)) state.player.realEstate.push(a.itemId);
         if (a.itemType === 'island' && !state.player.islands.includes(a.itemId)) state.player.islands.push(a.itemId);
         if (a.itemType === 're' || a.itemType === 'island') {
-          state.market.owners[a.itemId] = { playerId: state.player.id, playerName: state.player.name, price: a.currentBid };
+          const ownerInfo = { playerId: state.player.id, playerName: state.player.name, price: a.currentBid };
+          state.market.owners[a.itemId] = ownerInfo;
+          if (state.room.online) claimOwnerOnline(state.room.code, a.itemId, ownerInfo).catch(() => {});
         }
         toast(`🏆 You won auction: ${a.itemName}!`, 'success');
+        addFeed(`🏆 ${state.player.name} won ${a.itemName} for ${fmtCompact(a.currentBid)}!`, true);
         if (state.room.online && a.sellerId && a.sellerId !== 'system' && a.sellerId !== state.player.id) {
           sendInboxMessageOnline(state.room.code, a.sellerId, {
             id: uid('msg'), type: 'auction_payout', amount: a.currentBid, itemName: a.itemName, fromName: state.player.name
@@ -325,19 +361,28 @@ function updateTopBar() {
   const pill = $('#room-pill-label');
   const dot = $('#mp-status-dot');
   const mpBadge = $('#mp-nav-badge');
-  const liveAuctions = (state.auctions || []).filter(a => a.endsAt > Date.now()).length;
+  topBarEl.classList.toggle('earnings-mode', ui.tab === 'earnings' && !ui.subView);
+  if (pill && dot) {
+    if (state.room.online && state.room.code && state.room.code !== 'LOCAL') {
+      pill.textContent = `${state.room.code} • Online`;
+      dot.classList.add('online');
+    } else {
+      pill.textContent = 'Offline • Tap to Join';
+      dot.classList.remove('online');
+    }
+  }
   const offers = getPendingOffers().length;
-  if (mpBadge) mpBadge.classList.toggle('hidden', liveAuctions === 0 && offers === 0);
+  if (mpBadge) mpBadge.classList.toggle('hidden', offers === 0);
   const itemsBtn = $('#btn-items-top');
   if (itemsBtn) itemsBtn.classList.toggle('active', ui.tab === 'items');
 
   const eb = $('#event-banner');
   if (state.room.winnerName) {
-    eb.innerHTML = `<span>🏆 WINNER: <strong>${state.room.winnerName}</strong></span><span>${state.room.goalAmount ? fmtCompact(state.room.goalAmount) + ' Race' : 'Season Over'}</span>`;
+    eb.innerHTML = `<span>🏆 WINNER: <strong>${escapeHtml(state.room.winnerName)}</strong></span><span>${state.room.goalAmount ? fmtCompact(state.room.goalAmount) + ' Race' : 'Season Over'}</span>`;
     eb.classList.remove('hidden');
   } else if (state.market.activeEvent && state.market.activeEvent.expiresAt > Date.now()) {
     const secs = Math.max(0, Math.ceil((state.market.activeEvent.expiresAt - Date.now()) / 1000));
-    eb.innerHTML = `<span>${state.market.activeEvent.label}</span><span class="mono">${secs}s</span>`;
+    eb.innerHTML = `<span>${escapeHtml(state.market.activeEvent.label)}</span><span class="mono">${secs}s</span>`;
     eb.classList.remove('hidden');
   } else if (state.room.timerEndsAt && state.room.timerEndsAt > Date.now()) {
     const mins = Math.max(1, Math.ceil((state.room.timerEndsAt - Date.now()) / 60000));
@@ -347,6 +392,71 @@ function updateTopBar() {
     state.market.activeEvent = null;
     eb.classList.add('hidden');
   }
+}
+
+async function acceptOfferAction(o) {
+  state.player.cash += Number(o.amount || 0);
+  if (o.itemType === 're') state.player.realEstate = state.player.realEstate.filter(x => x !== o.itemId);
+  if (o.itemType === 'island') state.player.islands = state.player.islands.filter(x => x !== o.itemId);
+  const newOwner = { playerId: o.fromId, playerName: o.fromName, price: o.amount };
+  state.market.owners[o.itemId] = newOwner;
+  state.inbox = (state.inbox || []).filter(x => x.id !== o.id);
+  if (state.room.online) {
+    await sendInboxMessageOnline(state.room.code, o.fromId, {
+      id: uid('msg'), type: 'offer_accepted', amount: o.amount, itemType: o.itemType, itemId: o.itemId, itemName: o.itemName, fromName: state.player.name
+    }).catch(() => {});
+    await deleteInboxMessageOnline(state.room.code, state.player.id, o.id).catch(() => {});
+    await claimOwnerOnline(state.room.code, o.itemId, newOwner).catch(() => {});
+    pushPlayerToOnline(state).catch(() => {});
+  }
+  addFeed(`🤝 ${state.player.name} sold ${o.itemName} to ${o.fromName} for ${fmtCompact(o.amount)}!`, true);
+  saveLocalState(state);
+  toast(`Accepted offer! +${fmtCompact(o.amount)}`, 'success');
+}
+
+async function declineOfferAction(o) {
+  state.inbox = (state.inbox || []).filter(x => x.id !== o.id);
+  if (state.room.online) {
+    await sendInboxMessageOnline(state.room.code, o.fromId, {
+      id: uid('msg'), type: 'offer_declined', amount: o.amount, itemName: o.itemName, fromName: state.player.name
+    }).catch(() => {});
+    await deleteInboxMessageOnline(state.room.code, state.player.id, o.id).catch(() => {});
+  }
+  saveLocalState(state);
+  toast('Offer declined');
+}
+
+async function placeBidAction(aucId) {
+  const a = state.auctions.find(x => x.id === aucId);
+  if (!a) return;
+  if (a.sellerId === state.player.id) return toast('Cannot bid on your own listing', 'error');
+  const nextBid = Math.round(a.currentBid * 1.1);
+  if (state.player.cash < nextBid) return toast('Insufficient cash', 'error');
+
+  // Escrow the new bid; refund previous escrowed bidder
+  const prevBidderId = a.highestBidderId;
+  const prevBidAmt = a.currentBid;
+  const wasEscrowed = Boolean(a.escrowed);
+
+  state.player.cash -= nextBid;
+  if (wasEscrowed && prevBidderId) {
+    if (prevBidderId === state.player.id) {
+      state.player.cash += prevBidAmt;
+    } else if (state.room.online) {
+      await sendInboxMessageOnline(state.room.code, prevBidderId, {
+        id: uid('msg'), type: 'auction_refund', amount: prevBidAmt, itemName: a.itemName, fromName: state.player.name
+      }).catch(() => {});
+    }
+  }
+
+  a.currentBid = nextBid;
+  a.highestBidderId = state.player.id;
+  a.highestBidderName = state.player.name;
+  a.escrowed = true;
+  addFeed(`🔨 ${state.player.name} bid ${fmtCompact(nextBid)} on ${a.itemName}`, true);
+  saveLocalState(state);
+  if (state.room.online) pushAuctionsToOnline(state).catch(() => {});
+  toast(`You are winning ${a.itemName}!`, 'success');
 }
 
 function setTab(tab) {
@@ -461,7 +571,7 @@ function renderEarnings() {
         <div class="debit-card-balance mono" id="live-balance">${fmtMoney(p.cash)}</div>
         <div class="debit-card-income">
           <span id="live-hr-income">+ ${fmtCompact(t.totalIncomeHr)} / hr passive</span>
-          <span>${p.name}</span>
+          <span>${escapeHtml(p.name)}</span>
         </div>
       </div>
 
@@ -614,6 +724,7 @@ function openBizManageModal(bizUid) {
       biz.depositRate = Number($('#inp-dep-rate').value);
       biz.loanRate = Number($('#inp-loan-rate').value);
       saveLocalState(state);
+      if (state.room.online) pushPlayerToOnline(state).catch(() => {});
       toast('Bank interest rates updated!', 'success');
       openBizManageModal(bizUid);
     };
@@ -623,6 +734,7 @@ function openBizManageModal(bizUid) {
     state.player.cash -= upCost;
     biz.stage += 1;
     saveLocalState(state);
+    if (state.room.online) pushPlayerToOnline(state).catch(() => {});
     toast(`${def.name} upgraded to Lv ${biz.stage}!`, 'success');
     render();
     openBizManageModal(bizUid);
@@ -633,6 +745,7 @@ function openBizManageModal(bizUid) {
     state.player.cash += refund;
     state.player.businesses = state.player.businesses.filter(b => b.uid !== bizUid);
     saveLocalState(state);
+    if (state.room.online) pushPlayerToOnline(state).catch(() => {});
     closeModal();
     toast(`Sold ${def.name} for ${fmtCompact(refund)}`, 'success');
     render();
@@ -857,7 +970,7 @@ function renderItems() {
         <div style="font-size:38px">🖼️</div>
         <div>
           <div style="font-size:18px;font-weight:800">NFT</div>
-          <div style="font-size:13px;color:var(--text-muted)">${COLLECTIONS.find(c => c.id === 'nft').items.filter(i => p.collectibles.includes(i.id)).length} of 5</div>
+          <div style="font-size:13px;color:var(--text-muted)">${COLLECTIONS.find(c => c.id === 'nft').items.filter(i => p.collectibles.includes(i.id)).length} of ${COLLECTIONS.find(c => c.id === 'nft').items.length}</div>
         </div>
       </button>
 
@@ -932,7 +1045,7 @@ function renderMultiplayer() {
             <div class="player-rank ${idx === 0 ? 'top1' : idx === 1 ? 'top2' : idx === 2 ? 'top3' : ''}">${idx + 1}</div>
             <div style="flex:1;min-width:0">
               <div style="font-size:15px;font-weight:800">
-                ${pl.name}
+                ${escapeHtml(pl.name)}
                 ${pl.isYou ? '<span class="tag-you">YOU</span>' : ''}
               </div>
               <div style="font-size:12px;color:var(--text-muted)">+${fmtCompact(pl.incomeHr)}/hr • ${pl.bizCount || 0} biz${pl.bankOpen ? ' • 🏦 Bank' : ''}</div>
@@ -948,7 +1061,7 @@ function renderMultiplayer() {
           <div class="divider"></div>
           <div style="font-weight:800;font-size:15px;margin-bottom:8px">🥇 Room Firsts (Trophies)</div>
           <div class="info-box">
-            ${trophies.map(tr => `<div class="info-row" style="font-size:13px"><span>${tr.label}</span><strong>${tr.playerName}</strong></div>`).join('')}
+            ${trophies.map(tr => `<div class="info-row" style="font-size:13px"><span>${escapeHtml(tr.label)}</span><strong>${escapeHtml(tr.playerName)}</strong></div>`).join('')}
           </div>
         ` : ''}
       </div>
@@ -974,7 +1087,7 @@ function renderMultiplayer() {
           <div style="font-weight:800;font-size:15px;margin-bottom:8px">📩 Incoming Offers</div>
           ${offers.map(o => `
             <div class="info-box" style="background:var(--blue-soft)">
-              <div style="font-size:13px;margin-bottom:8px"><strong>${o.fromName}</strong> offered <strong class="mono">${fmtCompact(o.amount)}</strong> for <strong>${o.itemName}</strong></div>
+              <div style="font-size:13px;margin-bottom:8px"><strong>${escapeHtml(o.fromName)}</strong> offered <strong class="mono">${fmtCompact(o.amount)}</strong> for <strong>${escapeHtml(o.itemName)}</strong></div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
                 <button class="btn btn-success btn-sm" data-mp-acc="${o.id}" type="button">Accept</button>
                 <button class="btn btn-danger btn-sm" data-mp-dec="${o.id}" type="button">Decline</button>
@@ -991,12 +1104,12 @@ function renderMultiplayer() {
           return `
             <div class="info-box">
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                <strong>${a.itemName}</strong>
+                <strong>${escapeHtml(a.itemName)}</strong>
                 <span class="pill-badge blue">${mins}m left</span>
               </div>
-              <div class="info-row"><span>Seller</span><span>${a.sellerName}</span></div>
+              <div class="info-row"><span>Seller</span><span>${escapeHtml(a.sellerName)}</span></div>
               <div class="info-row"><span>Top Bid</span><strong class="mono">${fmtCompact(a.currentBid)}</strong></div>
-              <div class="info-row"><span>Leader</span><span>${a.highestBidderName}</span></div>
+              <div class="info-row"><span>Leader</span><span>${escapeHtml(a.highestBidderName)}</span></div>
               <button class="btn btn-primary btn-sm btn-full" style="margin-top:8px" data-mp-bid="${a.id}" ${(isMine || state.player.cash < nextBid) ? 'disabled' : ''} type="button">
                 ${isMine ? 'Your Listing' : `Bid ${fmtCompact(nextBid)}`}
               </button>
@@ -1007,56 +1120,18 @@ function renderMultiplayer() {
     `;
     $('#mp-list-auc').onclick = openListAuctionModal;
     mainEl.querySelectorAll('[data-mp-bid]').forEach(b => {
-      b.onclick = () => {
-        const a = state.auctions.find(x => x.id === b.dataset.mpBid);
-        if (!a) return;
-        const nextBid = Math.round(a.currentBid * 1.1);
-        if (state.player.cash < nextBid) return toast('Insufficient cash', 'error');
-        a.currentBid = nextBid;
-        a.highestBidderId = state.player.id;
-        a.highestBidderName = state.player.name;
-        addFeed(`🔨 ${state.player.name} bid ${fmtCompact(nextBid)} on ${a.itemName}`, true);
-        saveLocalState(state);
-        if (state.room.online) pushAuctionsToOnline(state).catch(() => {});
-        toast(`You are winning ${a.itemName}!`, 'success');
-        render();
-      };
+      b.onclick = async () => { await placeBidAction(b.dataset.mpBid); render(); };
     });
     mainEl.querySelectorAll('[data-mp-acc]').forEach(b => {
       b.onclick = async () => {
         const o = offers.find(x => x.id === b.dataset.mpAcc);
-        if (!o) return;
-        state.player.cash += Number(o.amount || 0);
-        if (o.itemType === 're') state.player.realEstate = state.player.realEstate.filter(x => x !== o.itemId);
-        if (o.itemType === 'island') state.player.islands = state.player.islands.filter(x => x !== o.itemId);
-        state.market.owners[o.itemId] = { playerId: o.fromId, playerName: o.fromName, price: o.amount };
-        state.inbox = (state.inbox || []).filter(x => x.id !== o.id);
-        if (state.room.online) {
-          await sendInboxMessageOnline(state.room.code, o.fromId, {
-            id: uid('msg'), type: 'offer_accepted', amount: o.amount, itemType: o.itemType, itemId: o.itemId, itemName: o.itemName, fromName: state.player.name
-          }).catch(() => {});
-          await deleteInboxMessageOnline(state.room.code, state.player.id, o.id).catch(() => {});
-          await pushMarketToOnline(state).catch(() => {});
-        }
-        saveLocalState(state);
-        toast(`Accepted offer! +${fmtCompact(o.amount)}`, 'success');
-        render();
+        if (o) { await acceptOfferAction(o); render(); }
       };
     });
     mainEl.querySelectorAll('[data-mp-dec]').forEach(b => {
       b.onclick = async () => {
         const o = offers.find(x => x.id === b.dataset.mpDec);
-        if (!o) return;
-        state.inbox = (state.inbox || []).filter(x => x.id !== o.id);
-        if (state.room.online) {
-          await sendInboxMessageOnline(state.room.code, o.fromId, {
-            id: uid('msg'), type: 'offer_declined', amount: o.amount, itemName: o.itemName, fromName: state.player.name
-          }).catch(() => {});
-          await deleteInboxMessageOnline(state.room.code, state.player.id, o.id).catch(() => {});
-        }
-        saveLocalState(state);
-        toast('Offer declined');
-        render();
+        if (o) { await declineOfferAction(o); render(); }
       };
     });
   } else {
@@ -1090,8 +1165,8 @@ function renderMultiplayer() {
             ? `<div style="font-size:12px;color:var(--text-muted);text-align:center;padding:18px 0">No messages yet. Say hi to your friends!</div>`
             : chat.map(m => `
                 <div class="chat-msg ${m.playerId === state.player.id ? 'mine' : ''}">
-                  <div class="chat-msg-meta">${m.playerName}</div>
-                  <div>${m.text}</div>
+                  <div class="chat-msg-meta">${escapeHtml(m.playerName)}</div>
+                  <div>${escapeHtml(m.text)}</div>
                 </div>
               `).join('')
           }
@@ -1105,7 +1180,8 @@ function renderMultiplayer() {
 
         <div class="divider"></div>
         <div style="font-weight:800;font-size:15px;margin-bottom:6px">📰 Activity Feed</div>
-        ${(state.feed || []).slice(0, 8).map(f => `<div style="font-size:12px;color:var(--text-muted);padding:4px 0;border-bottom:1px solid #f1f5f9">${f}</div>`).join('')}
+        ${(state.feed || []).slice(0, 8).map(f => `<div style="font-size:12px;color:var(--text-muted);padding:4px 0;border-bottom:1px solid #f1f5f9">${escapeHtml(f)}</div>`).join('')}
+        <div style="text-align:center;font-size:11px;color:var(--text-soft);margin-top:12px">Business Empire v${APP_VERSION}</div>
       </div>
     `;
     const cb = $('#chat-box');
@@ -1149,8 +1225,8 @@ function openAccountModal() {
 
     ${session ? `
       <div class="info-box" style="background:var(--green-soft)">
-        <div style="font-weight:800;font-size:15px">${session.displayName}</div>
-        <div style="font-size:12px;color:var(--text-muted)">${session.email} • ${session.provider === 'google' ? 'Google' : 'Email'}</div>
+        <div style="font-weight:800;font-size:15px">${escapeHtml(session.displayName)}</div>
+        <div style="font-size:12px;color:var(--text-muted)">${escapeHtml(session.email)} • ${session.provider === 'google' ? 'Google' : 'Email'}</div>
       </div>
       <div class="btn-row" style="margin-bottom:10px">
         <button class="btn btn-primary btn-sm" id="btn-cloud-save-now" type="button">Save to Cloud</button>
@@ -1210,7 +1286,7 @@ function openAccountModal() {
         const s = await signInWithEmail($('#inp-auth-email').value.trim(), $('#inp-auth-pass').value);
         const cloud = await loadCloudProgress(s).catch(() => null);
         if (cloud?.player) {
-          state.player = { ...state.player, ...cloud.player };
+          state.player = normalizePlayer(cloud.player, s.displayName || state.player.name);
           toast('Cloud save loaded!', 'success');
         } else {
           await saveCloudProgress(s, state.player);
@@ -1252,7 +1328,7 @@ function openAccountModal() {
       try {
         const cloud = await loadCloudProgress(session);
         if (cloud?.player) {
-          state.player = { ...state.player, ...cloud.player };
+          state.player = normalizePlayer(cloud.player, session.displayName || state.player.name);
           saveLocalState(state);
           toast('Cloud save restored!', 'success');
           closeModal();
@@ -1297,7 +1373,7 @@ function renderProfile() {
     <div class="page-pad">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
         <h1 class="page-title" style="margin:0">Profile</h1>
-        <button class="room-pill" id="btn-edit-profile" type="button">👤 ${p.name}</button>
+        <button class="room-pill" id="btn-edit-profile" type="button">👤 ${escapeHtml(p.name)}</button>
       </div>
 
       <div class="stat-banner-val mono" style="font-size:32px">${fmtMoney(t.fortune)}</div>
@@ -1318,7 +1394,7 @@ function renderProfile() {
 
       <button class="forbs-card" id="btn-open-account" type="button" style="background:linear-gradient(120deg,#ecfdf5,#d1fae5);margin-bottom:10px">
         <div>
-          <h3 style="font-size:17px">${getAuthSession() ? `☁️ ${getAuthSession().displayName}` : '☁️ Cloud Save & Login'}</h3>
+          <h3 style="font-size:17px">${getAuthSession() ? `☁️ ${escapeHtml(getAuthSession().displayName)}` : '☁️ Cloud Save & Login'}</h3>
           <p>${getAuthSession() ? 'Synced to cloud automatically' : 'Sign in with Google or Email'}</p>
         </div>
         <span class="pill-badge ${getAuthSession() ? 'green' : 'blue'}">${getAuthSession() ? 'Synced' : 'Sign In'}</span>
@@ -1373,12 +1449,17 @@ function renderProfile() {
     $('#cancel-reset').onclick = closeModal;
     $('#confirm-reset').onclick = () => {
       const m = createInitialMarket();
+      if (state.room.online && state.room.code) {
+        removePlayerFromOnline(state.room.code, state.player.id).catch(() => {});
+      }
       state = {
         player: createInitialPlayer(state.player.name, 0),
         market: m,
         auctions: createInitialAuctions(m),
-        room: { ...state.room, botsEnabled: false, bots: [], remotePlayers: {} },
-        feed: ['Fresh start! Good luck!']
+        room: { code: 'LOCAL', online: false, startCash: 0, goalAmount: 0, exclusiveAssets: true, botsEnabled: false, bots: [], remotePlayers: {}, trophies: {} },
+        feed: ['Fresh start! Good luck!'],
+        chat: [],
+        inbox: []
       };
       saveLocalState(state);
       closeModal();
@@ -1478,8 +1559,9 @@ function renderStartBiz() {
           loanRate: cat.isBank ? 9.6 : undefined,
           isMerger: false
         });
-        addFeed(`${state.player.name} launched a ${cat.name}!`);
+        addFeed(`${state.player.name} launched a ${cat.name}!`, true);
         saveLocalState(state);
+        if (state.room.online) pushPlayerToOnline(state).catch(() => {});
         closeModal();
         toast(`${cat.name} launched!`, 'success');
         ui.subView = null;
@@ -1536,8 +1618,9 @@ function renderMergers() {
       if (!m || state.player.cash < m.openCost) return;
       state.player.cash -= m.openCost;
       state.player.businesses.push({ uid: uid('mrg'), id: m.id, stage: 1, earned: 0, isMerger: true });
-      addFeed(`🏆 ${state.player.name} completed the ${m.name} merger!`);
+      addFeed(`🏆 ${state.player.name} completed the ${m.name} merger!`, true);
       saveLocalState(state);
+      if (state.room.online) pushPlayerToOnline(state).catch(() => {});
       toast(`${m.name} launched!`, 'success');
       render();
     };
@@ -1634,8 +1717,8 @@ function renderStockDetail(sid) {
 
 function renderCryptoExchange() {
   let list = CRYPTOS.map(c => ({ ...c, m: state.market.cryptos[c.id] }));
-  if (ui.cryptoFilter === 'gainers') list.sort((a, b) => (b.m.price - b.m.prevPrice) / b.m.prevPrice - (a.m.price - a.m.prevPrice) / a.m.prevPrice);
-  else if (ui.cryptoFilter === 'losers') list.sort((a, b) => (a.m.price - a.m.prevPrice) / a.m.prevPrice - (b.m.price - b.m.prevPrice) / b.m.prevPrice);
+  if (ui.cryptoFilter === 'gainers') list.sort((a, b) => (a.m.prevPrice ? (b.m.price - b.m.prevPrice) / Math.max(0.0001, b.m.prevPrice) - (a.m.price - a.m.prevPrice) / a.m.prevPrice : 0));
+  else if (ui.cryptoFilter === 'losers') list.sort((a, b) => (a.m.prevPrice ? (a.m.price - a.m.prevPrice) / a.m.prevPrice - (b.m.price - b.m.prevPrice) / Math.max(0.0001, b.m.prevPrice) : 0));
   else if (ui.cryptoFilter === 'cap') list.sort((a, b) => b.m.price * b.supply - a.m.price * a.supply);
 
   mainEl.innerHTML = `
@@ -1732,7 +1815,7 @@ function openTradeModal(kind, side, id) {
     <p class="modal-sub">Live price: <strong class="mono">${fmtMoney(price, price < 2 ? 4 : 2)}</strong> • Cash: <strong class="mono">${fmtCompact(state.player.cash)}</strong></p>
 
     <label class="field-label">Quantity (${kind === 'stock' ? 'shares' : def.symbol})</label>
-    <input class="text-input mono" id="trade-qty" type="number" step="${kind === 'stock' ? '1' : 'any'}" min="0" value="${side === 'sell' ? maxQty : Math.max(kind === 'stock' ? 1 : 0.01, Number((maxQty * 0.25).toFixed(kind === 'stock' ? 0 : 4)))}" />
+    <input class="text-input mono" id="trade-qty" type="number" step="${kind === 'stock' ? '1' : 'any'}" min="0" value="${side === 'sell' ? maxQty : maxQty <= 0 ? 0 : Math.max(kind === 'stock' ? 1 : 0.01, Number((maxQty * 0.25).toFixed(kind === 'stock' ? 0 : 4)))}" />
 
     <div class="quick-amt-row">
       <button class="chip" data-pct="0.1" type="button">10%</button>
@@ -1801,6 +1884,7 @@ function openTradeModal(kind, side, id) {
         m.prevPrice = m.price;
         m.price = Math.max(0.5, Number((m.price * (1 - Math.min(0.03, qty / (def.totalShares * 0.025)))).toFixed(2)));
         m.history.push(m.price);
+        if (m.history.length > 36) m.history.shift();
       } else {
         state.player.stats.earnedCrypto += Math.max(0, profit);
       }
@@ -1838,7 +1922,7 @@ function renderReMarket() {
           <div class="re-card">
             <div class="re-card-visual" style="background:${r.grad}">
               <span>${r.tier} • +${fmtCompact(r.rentPerHour)}/hr</span>
-              ${mine ? `<span class="owner-chip mine">Owned by You</span>` : rivalOwned ? `<span class="owner-chip">Owner: ${owner.playerName}</span>` : ''}
+              ${mine ? `<span class="owner-chip mine">Owned by You</span>` : rivalOwned ? `<span class="owner-chip">Owner: ${escapeHtml(owner.playerName)}</span>` : ''}
             </div>
             <div class="re-card-body">
               <div>
@@ -1865,9 +1949,14 @@ function renderReMarket() {
       if (!r || state.player.cash < r.price) return;
       state.player.cash -= r.price;
       state.player.realEstate.push(r.id);
-      state.market.owners[r.id] = { playerId: state.player.id, playerName: state.player.name, price: r.price };
-      addFeed(`${state.player.name} acquired ${r.name}!`);
+      const ownerInfo = { playerId: state.player.id, playerName: state.player.name, price: r.price };
+      state.market.owners[r.id] = ownerInfo;
+      addFeed(`${state.player.name} acquired ${r.name}!`, true);
       saveLocalState(state);
+      if (state.room.online) {
+        claimOwnerOnline(state.room.code, r.id, ownerInfo).catch(() => {});
+        pushPlayerToOnline(state).catch(() => {});
+      }
       toast(`Purchased ${r.name}!`, 'success');
       render();
     };
@@ -1879,7 +1968,7 @@ function renderReMarket() {
       const buyoutPrice = Math.round(r.price * 1.35);
       openModal(`
         <h3 class="modal-title">${r.name}</h3>
-        <p class="modal-sub">Currently owned by <strong>${owner.playerName}</strong>.</p>
+        <p class="modal-sub">Currently owned by <strong>${escapeHtml(owner.playerName)}</strong>.</p>
         <div class="info-box">
           <div class="info-row"><span>Instant Buyout (+35%)</span><strong class="mono">${fmtMoney(buyoutPrice)}</strong></div>
           <div class="info-row"><span>Rent Income</span><strong class="mono" style="color:var(--green)">+${fmtCompact(r.rentPerHour)}/hr</strong></div>
@@ -1897,10 +1986,17 @@ function renderReMarket() {
         if (state.player.cash < buyoutPrice) return;
         state.player.cash -= buyoutPrice;
         state.player.realEstate.push(r.id);
-        state.market.owners[r.id] = { playerId: state.player.id, playerName: state.player.name, price: buyoutPrice };
+        const ownerInfo = { playerId: state.player.id, playerName: state.player.name, price: buyoutPrice };
+        state.market.owners[r.id] = ownerInfo;
         addFeed(`⚡ ${state.player.name} bought out ${r.name} from ${owner.playerName}!`, true);
         saveLocalState(state);
-        if (state.room.online) pushMarketToOnline(state).catch(() => {});
+        if (state.room.online) {
+          claimOwnerOnline(state.room.code, r.id, ownerInfo).catch(() => {});
+          sendInboxMessageOnline(state.room.code, owner.playerId, {
+            id: uid('msg'), type: 'wire', amount: buyoutPrice, fromId: state.player.id, fromName: `${state.player.name} (Buyout: ${r.name})`, at: Date.now()
+          }).catch(() => {});
+          pushPlayerToOnline(state).catch(() => {});
+        }
         closeModal();
         toast(`Took over ${r.name}!`, 'success');
         render();
@@ -1955,8 +2051,12 @@ function renderMyProps() {
       if (!r) return;
       state.player.cash += Math.round(r.price * 0.85);
       state.player.realEstate = state.player.realEstate.filter(id => id !== r.id);
-      if (state.market.owners[r.id]?.playerId === state.player.id) delete state.market.owners[r.id];
+      if (state.market.owners[r.id]?.playerId === state.player.id) {
+        delete state.market.owners[r.id];
+        if (state.room.online) deleteOwnerOnline(state.room.code, r.id).catch(() => {});
+      }
       saveLocalState(state);
+      if (state.room.online) pushPlayerToOnline(state).catch(() => {});
       toast(`Sold ${r.name}`, 'success');
       render();
     };
@@ -2042,11 +2142,11 @@ function renderIslandsView() {
               <div>
                 <div style="font-size:17px;font-weight:800">${isl.name}</div>
                 <div style="font-size:12px;opacity:0.9">${isl.location} • <span class="mono">${fmtCompact(isl.price)}</span></div>
-                ${rival ? `<div style="font-size:11px;margin-top:2px;font-weight:700">Owner: ${owner.playerName}</div>` : ''}
+                ${rival ? `<div style="font-size:11px;margin-top:2px;font-weight:700">Owner: ${escapeHtml(owner.playerName)}</div>` : ''}
               </div>
             </div>
-            <button class="btn ${owned ? 'btn-soft' : 'btn-primary'} btn-sm" style="${!owned ? 'background:#fff;color:#065f46' : ''}" data-buy-isl="${isl.id}" ${(owned || rival || state.player.cash < isl.price) ? 'disabled' : ''} type="button">
-              ${owned ? 'Owned' : rival ? 'Taken' : 'Buy'}
+            <button class="btn ${owned ? 'btn-soft' : 'btn-primary'} btn-sm" style="${!owned ? 'background:#fff;color:#065f46' : ''}" ${rival ? `data-buyout-isl="${isl.id}"` : `data-buy-isl="${isl.id}" ${(owned || state.player.cash < isl.price) ? 'disabled' : ''}`} type="button">
+              ${owned ? 'Owned' : rival ? 'Offer' : 'Buy'}
             </button>
           </div>
         `;
@@ -2060,11 +2160,70 @@ function renderIslandsView() {
       if (!isl || state.player.cash < isl.price) return;
       state.player.cash -= isl.price;
       state.player.islands.push(isl.id);
-      state.market.owners[isl.id] = { playerId: state.player.id, playerName: state.player.name, price: isl.price };
-      addFeed(`🏝️ ${state.player.name} purchased ${isl.name}!`);
+      const ownerInfo = { playerId: state.player.id, playerName: state.player.name, price: isl.price };
+      state.market.owners[isl.id] = ownerInfo;
+      addFeed(`🏝️ ${state.player.name} purchased ${isl.name}!`, true);
       saveLocalState(state);
+      if (state.room.online) {
+        claimOwnerOnline(state.room.code, isl.id, ownerInfo).catch(() => {});
+        pushPlayerToOnline(state).catch(() => {});
+      }
       toast(`Welcome to ${isl.name}!`, 'success');
       render();
+    };
+  });
+  mainEl.querySelectorAll('[data-buyout-isl]').forEach(b => {
+    b.onclick = () => {
+      const isl = ISLANDS.find(x => x.id === b.dataset.buyoutIsl);
+      const owner = state.market.owners[isl.id];
+      const buyoutPrice = Math.round(isl.price * 1.35);
+      openModal(`
+        <h3 class="modal-title">🏝️ ${isl.name}</h3>
+        <p class="modal-sub">Currently owned by <strong>${escapeHtml(owner.playerName)}</strong>.</p>
+        <div class="info-box">
+          <div class="info-row"><span>Instant Buyout (+35%)</span><strong class="mono">${fmtMoney(buyoutPrice)}</strong></div>
+        </div>
+        <button class="btn btn-orange btn-full" id="confirm-isl-buyout" ${state.player.cash >= buyoutPrice ? '' : 'disabled'} type="button">Instant Buyout (${fmtCompact(buyoutPrice)})</button>
+        <div class="divider"></div>
+        <div style="font-weight:800;font-size:13px;margin-bottom:4px">🤝 Or Send Private Offer</div>
+        <div style="display:flex;gap:8px">
+          <input class="text-input mono" id="inp-isl-offer" type="number" min="1" value="${Math.round(isl.price * 1.1)}" />
+          <button class="btn btn-primary btn-sm" id="btn-send-isl-offer" type="button">Send Offer</button>
+        </div>
+      `);
+      $('#confirm-isl-buyout').onclick = () => {
+        if (state.player.cash < buyoutPrice) return;
+        state.player.cash -= buyoutPrice;
+        state.player.islands.push(isl.id);
+        const ownerInfo = { playerId: state.player.id, playerName: state.player.name, price: buyoutPrice };
+        state.market.owners[isl.id] = ownerInfo;
+        addFeed(`⚡ ${state.player.name} bought out island ${isl.name} from ${owner.playerName}!`, true);
+        saveLocalState(state);
+        if (state.room.online) {
+          claimOwnerOnline(state.room.code, isl.id, ownerInfo).catch(() => {});
+          sendInboxMessageOnline(state.room.code, owner.playerId, {
+            id: uid('msg'), type: 'wire', amount: buyoutPrice, fromId: state.player.id, fromName: `${state.player.name} (Buyout: ${isl.name})`, at: Date.now()
+          }).catch(() => {});
+          pushPlayerToOnline(state).catch(() => {});
+        }
+        closeModal();
+        toast(`You now own ${isl.name}!`, 'success');
+        render();
+      };
+      $('#btn-send-isl-offer').onclick = async () => {
+        const amt = Math.max(0, Number($('#inp-isl-offer').value) || 0);
+        if (amt <= 0 || state.player.cash < amt) return toast('Insufficient cash', 'error');
+        state.player.cash -= amt;
+        if (state.room.online) {
+          await sendInboxMessageOnline(state.room.code, owner.playerId, {
+            id: uid('msg'), type: 'buy_offer', itemType: 'island', itemId: isl.id, itemName: isl.name,
+            amount: amt, fromId: state.player.id, fromName: state.player.name, at: Date.now()
+          }).catch(() => {});
+        }
+        saveLocalState(state);
+        closeModal();
+        toast(`Sent ${fmtCompact(amt)} offer to ${owner.playerName}!`, 'success');
+      };
     };
   });
 }
@@ -2153,7 +2312,7 @@ function openForbsModal() {
         <div class="player-rank ${idx === 0 ? 'top1' : idx === 1 ? 'top2' : idx === 2 ? 'top3' : ''}">${idx + 1}</div>
         <div style="flex:1;min-width:0">
           <div style="font-size:15px;font-weight:800">
-            ${pl.name}
+            ${escapeHtml(pl.name)}
             ${pl.isYou ? '<span class="tag-you">YOU</span>' : ''}
           </div>
           <div style="font-size:12px;color:var(--text-muted)">+${fmtCompact(pl.incomeHr)}/hr • ${pl.bizCount || 0} biz</div>
@@ -2168,7 +2327,7 @@ function openForbsModal() {
     ${trophies.length > 0 ? `
       <div class="divider"></div>
       <div style="font-weight:800;font-size:13px;margin-bottom:6px">🥇 Room Firsts (Trophies)</div>
-      ${trophies.map(tr => `<div class="info-row" style="font-size:12px"><span>${tr.label}</span><strong>${tr.playerName}</strong></div>`).join('')}
+      ${trophies.map(tr => `<div class="info-row" style="font-size:12px"><span>${escapeHtml(tr.label)}</span><strong>${escapeHtml(tr.playerName)}</strong></div>`).join('')}
     ` : ''}
 
     <button class="btn btn-soft btn-full" id="close-forbs" style="margin-top:12px" type="button">Close</button>
@@ -2186,7 +2345,7 @@ function openPlayerInteractModal(target) {
   const myDeps = (state.player.bankDeposits || []).filter(d => d.toPlayerId === target.id);
   const myLoans = (state.player.bankLoans || []).filter(l => l.fromPlayerId === target.id);
   openModal(`
-    <h3 class="modal-title">${target.name}</h3>
+    <h3 class="modal-title">${escapeHtml(target.name)}</h3>
     <p class="modal-sub">Fortune: <strong class="mono">${fmtCompact(target.fortune)}</strong> • Income: <strong class="mono">${fmtCompact(target.incomeHr)}/hr</strong></p>
 
     <div class="info-box">
@@ -2199,7 +2358,7 @@ function openPlayerInteractModal(target) {
 
     ${target.bankOpen ? `
       <div class="info-box" style="background:var(--blue-soft)">
-        <div style="font-weight:800;margin-bottom:6px">🏦 ${target.name}'s Bank</div>
+        <div style="font-weight:800;margin-bottom:6px">🏦 ${escapeHtml(target.name)}'s Bank</div>
         <div class="info-row"><span>Deposit APY</span><strong class="mono">${target.depositRate.toFixed(2)}%</strong></div>
         <div class="info-row"><span>Loan APR</span><strong class="mono">${target.loanRate.toFixed(2)}%</strong></div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
@@ -2255,20 +2414,31 @@ function openPlayerInteractModal(target) {
       openPlayerInteractModal(target);
     };
     const wBtn = $('#btn-withdraw-dep');
-    if (wBtn) wBtn.onclick = () => {
+    if (wBtn) wBtn.onclick = async () => {
       const total = myDeps.reduce((s, d) => s + d.amount, 0);
       state.player.cash += total;
       state.player.bankDeposits = state.player.bankDeposits.filter(d => d.toPlayerId !== target.id);
+      if (state.room.online) {
+        await sendInboxMessageOnline(state.room.code, target.id, {
+          id: uid('msg'), type: 'bank_withdraw_in', amount: total, fromName: state.player.name, at: Date.now()
+        }).catch(() => {});
+      }
       saveLocalState(state);
       toast(`Withdrew ${fmtCompact(total)}!`, 'success');
       openPlayerInteractModal(target);
     };
     const rBtn = $('#btn-repay-loan');
-    if (rBtn) rBtn.onclick = () => {
+    if (rBtn) rBtn.onclick = async () => {
       const total = myLoans.reduce((s, l) => s + l.amount, 0);
+      const principal = myLoans.reduce((s, l) => s + (l.principal || l.amount), 0);
       if (state.player.cash < total) return toast('Not enough cash to repay', 'error');
       state.player.cash -= total;
       state.player.bankLoans = state.player.bankLoans.filter(l => l.fromPlayerId !== target.id);
+      if (state.room.online) {
+        await sendInboxMessageOnline(state.room.code, target.id, {
+          id: uid('msg'), type: 'bank_repay_in', amount: total, interest: Math.max(0, total - principal), fromName: state.player.name, at: Date.now()
+        }).catch(() => {});
+      }
       saveLocalState(state);
       toast(`Repaid ${fmtCompact(total)} loan!`, 'success');
       openPlayerInteractModal(target);
@@ -2364,7 +2534,7 @@ function openDealsHubModal() {
       <div style="font-weight:800;font-size:13px;margin-bottom:6px">📩 Incoming Offers</div>
       ${offers.map(o => `
         <div class="info-box" style="background:var(--blue-soft)">
-          <div style="font-size:13px;margin-bottom:6px"><strong>${o.fromName}</strong> offered <strong class="mono">${fmtCompact(o.amount)}</strong> for <strong>${o.itemName}</strong></div>
+          <div style="font-size:13px;margin-bottom:6px"><strong>${escapeHtml(o.fromName)}</strong> offered <strong class="mono">${fmtCompact(o.amount)}</strong> for <strong>${escapeHtml(o.itemName)}</strong></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
             <button class="btn btn-success btn-sm" data-acc-offer="${o.id}" type="button">Accept</button>
             <button class="btn btn-danger btn-sm" data-dec-offer="${o.id}" type="button">Decline</button>
@@ -2381,12 +2551,12 @@ function openDealsHubModal() {
       return `
         <div class="info-box">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <strong>${a.itemName}</strong>
+            <strong>${escapeHtml(a.itemName)}</strong>
             <span class="pill-badge blue">${mins}m left</span>
           </div>
-          <div class="info-row"><span>Seller</span><span>${a.sellerName}</span></div>
+          <div class="info-row"><span>Seller</span><span>${escapeHtml(a.sellerName)}</span></div>
           <div class="info-row"><span>Top Bid</span><strong class="mono">${fmtCompact(a.currentBid)}</strong></div>
-          <div class="info-row"><span>Leader</span><span>${a.highestBidderName}</span></div>
+          <div class="info-row"><span>Leader</span><span>${escapeHtml(a.highestBidderName)}</span></div>
           <button class="btn btn-primary btn-sm btn-full" style="margin-top:8px" data-bid="${a.id}" ${(isMine || state.player.cash < nextBid) ? 'disabled' : ''} type="button">
             ${isMine ? 'Your Listing' : `Bid ${fmtCompact(nextBid)}`}
           </button>
@@ -2396,7 +2566,7 @@ function openDealsHubModal() {
 
     <div class="divider"></div>
     <div style="font-weight:800;margin-bottom:8px;">📰 Room Feed</div>
-    ${(state.feed || []).slice(0, 8).map(f => `<div style="font-size:12px;color:var(--text-muted);padding:4px 0;border-bottom:1px solid #f1f5f9">${f}</div>`).join('')}
+    ${(state.feed || []).slice(0, 8).map(f => `<div style="font-size:12px;color:var(--text-muted);padding:4px 0;border-bottom:1px solid #f1f5f9">${escapeHtml(f)}</div>`).join('')}
 
     <button class="btn btn-soft btn-full" id="close-deals" style="margin-top:14px" type="button">Close</button>
   `);
@@ -2405,55 +2575,17 @@ function openDealsHubModal() {
   modalBody.querySelectorAll('[data-acc-offer]').forEach(b => {
     b.onclick = async () => {
       const o = offers.find(x => x.id === b.dataset.accOffer);
-      if (!o) return;
-      state.player.cash += Number(o.amount || 0);
-      if (o.itemType === 're') state.player.realEstate = state.player.realEstate.filter(x => x !== o.itemId);
-      if (o.itemType === 'island') state.player.islands = state.player.islands.filter(x => x !== o.itemId);
-      state.market.owners[o.itemId] = { playerId: o.fromId, playerName: o.fromName, price: o.amount };
-      state.inbox = (state.inbox || []).filter(x => x.id !== o.id);
-      if (state.room.online) {
-        await sendInboxMessageOnline(state.room.code, o.fromId, {
-          id: uid('msg'), type: 'offer_accepted', amount: o.amount, itemType: o.itemType, itemId: o.itemId, itemName: o.itemName, fromName: state.player.name
-        }).catch(() => {});
-        await deleteInboxMessageOnline(state.room.code, state.player.id, o.id).catch(() => {});
-        await pushMarketToOnline(state).catch(() => {});
-      }
-      saveLocalState(state);
-      toast(`Accepted offer! +${fmtCompact(o.amount)}`, 'success');
-      openDealsHubModal();
+      if (o) { await acceptOfferAction(o); openDealsHubModal(); }
     };
   });
   modalBody.querySelectorAll('[data-dec-offer]').forEach(b => {
     b.onclick = async () => {
       const o = offers.find(x => x.id === b.dataset.decOffer);
-      if (!o) return;
-      state.inbox = (state.inbox || []).filter(x => x.id !== o.id);
-      if (state.room.online) {
-        await sendInboxMessageOnline(state.room.code, o.fromId, {
-          id: uid('msg'), type: 'offer_declined', amount: o.amount, itemName: o.itemName, fromName: state.player.name
-        }).catch(() => {});
-        await deleteInboxMessageOnline(state.room.code, state.player.id, o.id).catch(() => {});
-      }
-      saveLocalState(state);
-      toast('Offer declined');
-      openDealsHubModal();
+      if (o) { await declineOfferAction(o); openDealsHubModal(); }
     };
   });
   modalBody.querySelectorAll('[data-bid]').forEach(b => {
-    b.onclick = () => {
-      const a = state.auctions.find(x => x.id === b.dataset.bid);
-      if (!a) return;
-      const nextBid = Math.round(a.currentBid * 1.1);
-      if (state.player.cash < nextBid) return toast('Insufficient cash', 'error');
-      a.currentBid = nextBid;
-      a.highestBidderId = state.player.id;
-      a.highestBidderName = state.player.name;
-      addFeed(`🔨 ${state.player.name} bid ${fmtCompact(nextBid)} on ${a.itemName}`, true);
-      saveLocalState(state);
-      if (state.room.online) pushAuctionsToOnline(state).catch(() => {});
-      toast(`You are winning ${a.itemName}!`, 'success');
-      openDealsHubModal();
-    };
+    b.onclick = async () => { await placeBidAction(b.dataset.bid); openDealsHubModal(); };
   });
 }
 
@@ -2465,7 +2597,7 @@ function openRoomModal() {
     <p class="modal-sub">Connected to your live online server. Create a room or join with your friend's code!</p>
 
     <label class="field-label">Your Display Name</label>
-    <input class="text-input" id="inp-player-name" value="${state.player.name}" maxlength="20" />
+    <input class="text-input" id="inp-player-name" value="${escapeHtml(state.player.name)}" maxlength="20" />
 
     <div style="display:flex;align-items:center;justify-content:space-between;margin:12px 0;">
       <span style="font-size:13px;font-weight:700">Exclusive Real Estate & Islands</span>
@@ -2516,6 +2648,7 @@ function openRoomModal() {
           <button class="btn btn-primary btn-sm" id="btn-copy-link" type="button">Copy Invite Link</button>
           <button class="btn btn-soft btn-sm" id="btn-copy-code" type="button">Copy Code</button>
         </div>
+        <button class="btn btn-danger btn-sm btn-full" id="btn-leave-room" style="margin-top:8px" type="button">Leave Room</button>
       </div>
     ` : ''}
 
@@ -2529,6 +2662,7 @@ function openRoomModal() {
     state.room.exclusiveAssets = $('#chk-excl').checked;
     state.room.goalAmount = Number($('#sel-goal').value) || 0;
     saveLocalState(state);
+    if (state.room.online) pushPlayerToOnline(state).catch(() => {});
     updateTopBar();
     toast('Settings saved!', 'success');
     render();
@@ -2537,6 +2671,26 @@ function openRoomModal() {
   if (cl) cl.onclick = () => copyText(inviteLink, 'Invite link copied!');
   const cc = $('#btn-copy-code');
   if (cc) cc.onclick = () => copyText(state.room.code, `Copied ${state.room.code}!`);
+  const lr = $('#btn-leave-room');
+  if (lr) {
+    lr.onclick = () => {
+      if (state.room.online && state.room.code) {
+        removePlayerFromOnline(state.room.code, state.player.id).catch(() => {});
+      }
+      state.room.online = false;
+      state.room.code = 'LOCAL';
+      state.room.remotePlayers = {};
+      state.room.timerEndsAt = 0;
+      state.room.goalAmount = 0;
+      state.room.winnerId = null;
+      state.room.winnerName = null;
+      saveLocalState(state);
+      updateTopBar();
+      toast('Left room.');
+      closeModal();
+      render();
+    };
+  }
   $('#btn-join-room-toggle').onclick = () => $('#join-room-box').classList.toggle('hidden');
   $('#btn-create-room').onclick = async () => {
     try {
@@ -2552,7 +2706,7 @@ function openRoomModal() {
       state.room.code = code;
       state.room.online = true;
       await pushPlayerToOnline(state);
-      await pushMarketToOnline(state);
+      await pushMarketToOnline(state, true);
       await pushAuctionsToOnline(state);
       saveLocalState(state);
       toast(`Created online room ${code}!`, 'success');
@@ -2576,11 +2730,15 @@ function openRoomModal() {
         state.room.winnerId = data.meta.winnerId || null;
         state.room.winnerName = data.meta.winnerName || null;
       }
-      if (data.trophies) state.room.trophies = data.trophies;
-      if (data.market) state.market = { ...state.market, ...data.market };
+      state.room.trophies = data.trophies || {};
+      if (data.market) state.market = { ...state.market, ...data.market, owners: data.market.owners || {} };
+      state.chat = data.chat ? Object.values(data.chat).sort((a, b) => (a.at || 0) - (b.at || 0)).slice(-40) : [];
+      if (data.feed) state.feed = Object.values(data.feed).sort((a, b) => (b.at || 0) - (a.at || 0)).map(x => x.text).slice(0, 20);
       if (Array.isArray(data.auctions)) state.auctions = data.auctions;
       await pushPlayerToOnline(state);
       saveLocalState(state);
+      updateTopBar();
+      render();
       toast(`Joined room ${code}!`, 'success');
       openRoomModal();
     } catch (e) {
@@ -2607,6 +2765,17 @@ setInterval(() => {
   const bizGain = (bizHr / 3600) * dtSec;
   state.player.cash += bizGain;
   state.player.stats.earnedBusiness += bizGain;
+
+  // Friend bank deposit interest & loan interest accrual
+  for (const dep of state.player.bankDeposits || []) {
+    const gain = dep.amount * ((dep.rate || 6.3) / 100) * (dtSec / 3600);
+    dep.amount += gain;
+  }
+  for (const loan of state.player.bankLoans || []) {
+    if (!loan.principal) loan.principal = loan.amount;
+    const cost = loan.amount * ((loan.rate || 9.6) / 100) * (dtSec / 3600);
+    loan.amount += cost;
+  }
 
   // Rent & dividends
   const t = getTotals(state.player, state.market);
@@ -2635,7 +2804,6 @@ setInterval(() => {
     toast(ev.label);
   }
   tickMarket(state.market, state.market.activeEvent);
-  tickBots(state, msg => addFeed(msg));
   updateTopBar();
   saveLocalState(state);
 
@@ -2677,7 +2845,7 @@ setInterval(async () => {
       if (msgs.length) state.chat = msgs;
     }
     if (remote?.market && remote.market.updatedAt > (state.market.updatedAt || 0)) {
-      state.market = { ...state.market, ...remote.market };
+      state.market = { ...state.market, ...remote.market, owners: remote.market.owners || state.market.owners || {} };
     }
     if (Array.isArray(remote?.auctions)) state.auctions = remote.auctions;
     await processOnlineInbox();
@@ -2692,7 +2860,7 @@ if (state.room.online && state.room.code && state.room.code !== 'LOCAL' && getFi
   fetchRoomOnline(state.room.code).then(remote => {
     if (remote) {
       state.room.remotePlayers = remote.players || {};
-      if (remote.market) state.market = { ...state.market, ...remote.market };
+      if (remote.market) state.market = { ...state.market, ...remote.market, owners: remote.market.owners || {} };
       if (remote.trophies) state.room.trophies = remote.trophies;
       if (Array.isArray(remote.auctions)) state.auctions = remote.auctions;
       pushPlayerToOnline(state).catch(() => {});
@@ -2767,7 +2935,7 @@ async function completeGoogleSession(s) {
   state.player.name = s.displayName || state.player.name;
   const cloud = await loadCloudProgress(s).catch(() => null);
   if (cloud?.player) {
-    state.player = { ...state.player, ...cloud.player };
+    state.player = normalizePlayer(cloud.player, s.displayName || state.player.name);
     toast(`Welcome back, ${s.displayName}! Cloud save loaded.`, 'success');
   } else {
     await saveCloudProgress(s, state.player).catch(() => {});
@@ -2776,6 +2944,15 @@ async function completeGoogleSession(s) {
   saveLocalState(state);
   closeModal();
   render();
+}
+
+function checkNativePendingToken() {
+  const tok = consumeNativeGoogleToken();
+  if (tok && typeof window.__onNativeGoogleToken === 'function') {
+    window.__onNativeGoogleToken(tok);
+    return true;
+  }
+  return false;
 }
 
 // Native APK bridge: receives Google id_token directly from MainActivity.java
@@ -2790,6 +2967,13 @@ window.__onNativeGoogleToken = async token => {
   }
 };
 
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    checkNativePendingToken();
+    updateTopBar();
+  }
+});
+
 window.addEventListener('hashchange', () => {
   if (window.location.hash.includes('id_token=')) {
     handleGoogleRedirectCallback().then(completeGoogleSession).catch(err => {
@@ -2799,12 +2983,15 @@ window.addEventListener('hashchange', () => {
 });
 
 render();
-handleGoogleRedirectCallback().then(completeGoogleSession).catch(err => {
-  toast(`Google sign-in failed: ${err.message}`, 'error');
-});
+const gotNativeToken = checkNativePendingToken();
+if (!gotNativeToken) {
+  handleGoogleRedirectCallback().then(completeGoogleSession).catch(err => {
+    toast(`Google sign-in failed: ${err.message}`, 'error');
+  });
+}
 if (inviteRoom) {
   openRoomModal();
-} else if (!getAuthSession() && !window.location.hash.includes('id_token=') && !localStorage.getItem('business_empire_seen_welcome')) {
+} else if (!gotNativeToken && !getAuthSession() && !window.location.hash.includes('id_token=') && !localStorage.getItem('business_empire_seen_welcome')) {
   localStorage.setItem('business_empire_seen_welcome', '1');
   openAccountModal();
 }

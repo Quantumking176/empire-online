@@ -1,5 +1,5 @@
 // Cloud Save & Account Module (Firebase Auth + Realtime Database)
-import { DEFAULT_FIREBASE_URL } from './multiplayer.js?v=12';
+import { DEFAULT_FIREBASE_URL } from './multiplayer.js?v=13';
 
 const AUTH_CFG_KEY = 'business_empire_fb_apikey';
 const AUTH_SESSION_KEY = 'business_empire_auth_session';
@@ -45,22 +45,39 @@ export function saveAuthSession(session) {
   }
 }
 
+function friendlyAuthError(code) {
+  const map = {
+    EMAIL_EXISTS: 'An account with this email already exists. Try Sign In.',
+    INVALID_EMAIL: 'Please enter a valid email address.',
+    WEAK_PASSWORD: 'Password must be at least 6 characters.',
+    INVALID_LOGIN_CREDENTIALS: 'Wrong email or password.',
+    EMAIL_NOT_FOUND: 'No account found with this email.',
+    INVALID_PASSWORD: 'Wrong password.',
+    TOO_MANY_ATTEMPTS_TRY_LATER: 'Too many attempts. Please wait a minute.',
+    OPERATION_NOT_ALLOWED: 'Email/Password sign-in is disabled in Firebase Console.'
+  };
+  const key = String(code || '').split(' ')[0].replace(':', '');
+  return map[key] || String(code || 'Authentication failed');
+}
+
 export async function signUpWithEmail(email, password) {
   const apiKey = getFirebaseApiKey();
   if (!apiKey) throw new Error('Firebase Web API Key not set yet.');
+  if (!email || !password || password.length < 6) throw new Error('Enter a valid email and 6+ char password.');
   const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${apiKey}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password, returnSecureToken: true })
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || 'Sign up failed');
+  if (!res.ok) throw new Error(friendlyAuthError(data?.error?.message));
   const session = {
     uid: data.localId,
     email: data.email,
     displayName: data.displayName || email.split('@')[0],
     idToken: data.idToken,
     refreshToken: data.refreshToken,
+    tokenRefreshedAt: Date.now(),
     provider: 'email'
   };
   saveAuthSession(session);
@@ -70,19 +87,21 @@ export async function signUpWithEmail(email, password) {
 export async function signInWithEmail(email, password) {
   const apiKey = getFirebaseApiKey();
   if (!apiKey) throw new Error('Firebase Web API Key not set yet.');
+  if (!email || !password) throw new Error('Enter your email and password.');
   const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${apiKey}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password, returnSecureToken: true })
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || 'Sign in failed');
+  if (!res.ok) throw new Error(friendlyAuthError(data?.error?.message));
   const session = {
     uid: data.localId,
     email: data.email,
     displayName: data.displayName || email.split('@')[0],
     idToken: data.idToken,
     refreshToken: data.refreshToken,
+    tokenRefreshedAt: Date.now(),
     provider: 'email'
   };
   saveAuthSession(session);
@@ -136,10 +155,22 @@ export async function exchangeGoogleIdToken(googleIdToken) {
 
 export function isInsideApk() {
   try {
-    return Boolean(window.Capacitor?.isNativePlatform?.());
+    return Boolean(window.Capacitor?.isNativePlatform?.() || window.AndroidAuth?.consumePendingToken);
   } catch {
     return false;
   }
+}
+
+export function consumeNativeGoogleToken() {
+  try {
+    if (typeof window.AndroidAuth?.consumePendingToken === 'function') {
+      const tok = window.AndroidAuth.consumePendingToken();
+      return tok && tok.length > 20 ? tok : null;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 export function startGoogleRedirectLogin() {
@@ -223,7 +254,12 @@ export async function ensureFreshToken(session) {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(session.refreshToken)}`
     });
-    if (!res.ok) return session;
+    if (!res.ok) {
+      if (res.status === 400 || res.status === 401) {
+        return { ...session, tokenExpired: true };
+      }
+      return session;
+    }
     const data = await res.json();
     const updated = {
       ...session,

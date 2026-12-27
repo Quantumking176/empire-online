@@ -1,4 +1,4 @@
 {
-  "version": "12",
-  "notes": "Fixed Android APK receiving the Google login token (handles both running & cold-start app)."
+  "version": "13",
+  "notes": "Major polish update: bulletproof APK Google Sign-In bridge, fixed top-bar room status & earnings header, live property/island buyout & offers, auction escrow refunds, bank deposit/loan interest, and cloud save normalization."
 }

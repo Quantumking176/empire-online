@@ -1,5 +1,5 @@
-import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js?v=12';
-import { uid, getTotals, fmtCompact } from './engine.js?v=12';
+import { STOCKS, REAL_ESTATE, ISLANDS, ALL_COLLECTION_ITEMS } from './data.js?v=13';
+import { uid, getTotals, fmtCompact } from './engine.js?v=13';
 
 const MP_CONFIG_KEY = 'empire_online_fb_url';
 export const DEFAULT_FIREBASE_URL = 'https://business-empire001-default-rtdb.asia-southeast1.firebasedatabase.app';
@@ -117,9 +117,16 @@ async function fbRequest(path, method = 'GET', body = null) {
   const url = `${base}/${path}.json`;
   const opts = { method, headers: { 'Content-Type': 'application/json' } };
   if (body !== null) opts.body = JSON.stringify(body);
-  const res = await fetch(url, opts);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
+  if (controller) opts.signal = controller.signal;
+  try {
+    const res = await fetch(url, opts);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export async function pushPlayerToOnline(state) {
@@ -141,15 +148,36 @@ export async function pushPlayerToOnline(state) {
   return true;
 }
 
-export async function pushMarketToOnline(state) {
+export async function pushMarketToOnline(state, includeOwners = false) {
   if (!getFirebaseUrl() || !state.room?.online || !state.room?.code) return false;
-  await fbRequest(`rooms/${state.room.code}/market`, 'PATCH', {
+  const payload = {
     stocks: state.market.stocks,
     cryptos: state.market.cryptos,
-    owners: state.market.owners || {},
     activeEvent: state.market.activeEvent || null,
     updatedAt: Date.now()
-  });
+  };
+  if (includeOwners) payload.owners = state.market.owners || {};
+  await fbRequest(`rooms/${state.room.code}/market`, 'PATCH', payload);
+  return true;
+}
+
+export async function claimOwnerOnline(roomCode, assetId, ownerInfo) {
+  if (!getFirebaseUrl() || !roomCode || !assetId || !ownerInfo) return false;
+  await fbRequest(`rooms/${roomCode}/market/owners/${assetId}`, 'PUT', ownerInfo);
+  await fbRequest(`rooms/${roomCode}/market/updatedAt`, 'PUT', Date.now());
+  return true;
+}
+
+export async function deleteOwnerOnline(roomCode, assetId) {
+  if (!getFirebaseUrl() || !roomCode || !assetId) return false;
+  await fbRequest(`rooms/${roomCode}/market/owners/${assetId}`, 'DELETE');
+  await fbRequest(`rooms/${roomCode}/market/updatedAt`, 'PUT', Date.now());
+  return true;
+}
+
+export async function removePlayerFromOnline(roomCode, playerId) {
+  if (!getFirebaseUrl() || !roomCode || !playerId) return false;
+  await fbRequest(`rooms/${roomCode}/players/${playerId}`, 'DELETE');
   return true;
 }
 

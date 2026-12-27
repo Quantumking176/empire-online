@@ -8,7 +8,7 @@ import {
   ISLANDS,
   ALL_COLLECTION_ITEMS,
   INSIGNIAS
-} from './data.js?v=12';
+} from './data.js?v=13';
 
 const SAVE_KEY = 'empire_online_save_v1';
 
@@ -331,6 +331,44 @@ export function tickMarket(market, activeEvent) {
     if (m.history.length > 36) m.history.shift();
   }
   market.updatedAt = Date.now();
+}
+
+export function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function normalizePlayer(raw, fallbackName = 'You') {
+  const base = createInitialPlayer(fallbackName, 0);
+  if (!raw || typeof raw !== 'object') return base;
+  const arr = v => (Array.isArray(v) ? v : v && typeof v === 'object' ? Object.values(v) : []);
+  const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  return {
+    ...base,
+    ...raw,
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : fallbackName,
+    cardLast4: raw.cardLast4 || base.cardLast4,
+    cash: Number.isFinite(Number(raw.cash)) ? Number(raw.cash) : 0,
+    clickLevel: Number(raw.clickLevel) || 1,
+    clickProgress: Number(raw.clickProgress) || 0,
+    businesses: arr(raw.businesses).filter(Boolean),
+    stocks: obj(raw.stocks),
+    cryptos: obj(raw.cryptos),
+    realEstate: arr(raw.realEstate).filter(Boolean),
+    cars: arr(raw.cars).filter(Boolean),
+    aircraft: arr(raw.aircraft).filter(Boolean),
+    yachts: arr(raw.yachts).filter(Boolean),
+    islands: arr(raw.islands).filter(Boolean),
+    collectibles: arr(raw.collectibles).filter(Boolean),
+    bankDeposits: arr(raw.bankDeposits).filter(Boolean),
+    bankLoans: arr(raw.bankLoans).filter(Boolean),
+    stats: { ...base.stats, ...obj(raw.stats) },
+    lastTick: Number(raw.lastTick) || Date.now()
+  };
 }
 
 export function loadLocalState() {

@@ -34,10 +34,13 @@
 html, body {
   margin: 0;
   padding: 0;
+  width: 100%;
   height: 100%;
   background: #e9eef4;
   color: var(--text);
   overflow: hidden;
+  overflow-x: hidden;
+  overscroll-behavior: none;
 }
 
 button, input, select {
@@ -49,6 +52,7 @@ button {
   cursor: pointer;
   border: none;
   background: none;
+  touch-action: manipulation;
 }
 
 .hidden {
@@ -71,8 +75,8 @@ button {
 
 /* Top Bar */
 .top-bar {
-  height: var(--top-h);
-  padding: 6px 14px;
+  min-height: var(--top-h);
+  padding: calc(6px + env(safe-area-inset-top, 0px)) 14px 6px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -80,6 +84,7 @@ button {
   border-bottom: 1px solid rgba(227, 232, 238, 0.6);
   z-index: 20;
   flex-shrink: 0;
+  transition: background 0.18s ease, border-color 0.18s ease;
 }
 
 .top-bar.earnings-mode {
@@ -170,6 +175,7 @@ button {
 /* Main Scrollable Content */
 .main-content {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
@@ -405,6 +411,8 @@ button {
   align-items: center;
   justify-content: center;
   user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
   position: relative;
   overflow: hidden;
   padding: 18px;
@@ -1289,7 +1297,7 @@ button {
   background: #fff;
   border-top-left-radius: 26px;
   border-top-right-radius: 26px;
-  padding: 10px 18px 24px;
+  padding: 10px 18px calc(24px + env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
   animation: slideUp 0.2s ease-out;
 }
